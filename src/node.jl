@@ -36,6 +36,9 @@ function start_tcp_server(n::Node, port::Integer; localhost_only::Bool = true)
                                                      Int32(localhost_only)::Int32)::Int32)
 end
 
+"""Accept `rr+intra` connections from other nodes in this process."""
+start_intra_server(n::Node) = check(@ccall librrjl.rrjl_node_start_intra_server(alive(n)::Ptr{Cvoid})::Int32)
+
 """Register a service definition (robdef text) with the node."""
 function register_service_type(n::Node, robdef::AbstractString)
     s = String(robdef)

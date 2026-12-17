@@ -273,6 +273,7 @@ rrjl_node* rrjl_node_new(const char* name, size_t name_len)
         rrjl_node* n = new rrjl_node();
         n->node = node;
         n->tcp = tcp;
+        n->intra = intra;
         return n;
     }
     RRJL_CATCH(nullptr)
@@ -293,6 +294,16 @@ int32_t rrjl_node_start_tcp_server(rrjl_node* n, int32_t port, int32_t localhost
     RRJL_TRY
     {
         n->tcp->StartServer(port, localhost_only != 0);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_node_start_intra_server(rrjl_node* n)
+{
+    RRJL_TRY
+    {
+        n->intra->StartServer();
         return 0;
     }
     RRJL_CATCH(-1)

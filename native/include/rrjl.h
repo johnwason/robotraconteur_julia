@@ -120,6 +120,8 @@ RRJL_API rrjl_node* rrjl_node_new(const char* name, size_t name_len);
 RRJL_API int32_t rrjl_node_set_request_timeout(rrjl_node* n, uint32_t ms);
 /* Listen on TCP port (on localhost only if localhost_only). */
 RRJL_API int32_t rrjl_node_start_tcp_server(rrjl_node* n, int32_t port, int32_t localhost_only);
+/* Accept intra-process connections (rr+intra) from other nodes in this process. */
+RRJL_API int32_t rrjl_node_start_intra_server(rrjl_node* n);
 /* Register a service definition (robdef text) for serving and for clients. */
 RRJL_API int32_t rrjl_node_register_service_type(rrjl_node* n, const char* def, size_t def_len);
 RRJL_API int32_t rrjl_node_shutdown(rrjl_node* n);

@@ -203,6 +203,7 @@ struct rrjl_node
 {
     RR_SHARED_PTR<RobotRaconteur::RobotRaconteurNode> node;
     RR_SHARED_PTR<RobotRaconteur::TcpTransport> tcp;
+    RR_SHARED_PTR<RobotRaconteur::IntraTransport> intra;
 };
 struct rrjl_client
 {
