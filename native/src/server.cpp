@@ -35,7 +35,7 @@ class ServerRequest : public Request
 
     bool answer(const Elem& value, const RRErr& err) override;
 
-    RR_SHARED_PTR<HostSkel> skel() { return skel_.lock(); }
+    int32_t add_generator(const MakeGenerator& make);
 
   private:
     boost::mutex m_lock_;
@@ -321,15 +321,27 @@ RR_SHARED_PTR<ServiceSkel> create_host_skel(boost::string_ref path, const RR_SHA
     return s;
 }
 
-int32_t request_add_generator(const std::shared_ptr<Request>& r,
-                              const std::function<RR_SHARED_PTR<GeneratorServerBase>(int32_t, const RR_SHARED_PTR<ServiceSkel>&)>& make)
+int32_t request_add_generator(const std::shared_ptr<Request>& r, const MakeGenerator& make)
 {
     ServerRequest* sr = dynamic_cast<ServerRequest*>(r.get());
-    RR_SHARED_PTR<HostSkel> skel = sr ? sr->skel() : RR_SHARED_PTR<HostSkel>();
-    if (!skel)
+    if (!sr || sr->kind != 3)
+        throw InvalidOperationException("only a function call can return a generator");
+    return sr->add_generator(make);
+}
+
+int32_t ServerRequest::add_generator(const MakeGenerator& make)
+{
+    RR_SHARED_PTR<HostSkel> skel = skel_.lock();
+    if (!skel || !m_)
         throw InvalidOperationException("the request's service object was released");
+    std::string member = m_->MemberName.str().to_string();
+    RR_SHARED_PTR<FunctionDefinition> f =
+        RR_DYNAMIC_POINTER_CAST<FunctionDefinition>(find_member(skel->object()->type, member));
+    if (!f || !f->IsGenerator())
+        throw InvalidOperationException("'" + member + "' is not a generator function");
     RR_SHARED_PTR<ServiceSkel> base = skel;
-    return skel->add_generator([&](int32_t index) { return make(index, base); });
+    RR_SHARED_PTR<ServerEndpoint> ep = ep_;
+    return skel->add_generator([&](int32_t index) { return make(index, base, f, ep); });
 }
 
 } // namespace rrjl
@@ -536,8 +548,16 @@ int32_t rrjl_request_reply_error(rrjl_request* r, const char* name, size_t name_
 {
     RRJL_TRY
     {
-        RRErr err(new RobotRaconteurException(MessageErrorType_RemoteError, std::string(name, name_len),
-                                              std::string(msg, msg_len), std::string(), RR_INTRUSIVE_PTR<RRValue>()));
+        std::string n(name, name_len), mg(msg, msg_len);
+        RRErr err;
+        // Names the core gives meaning to become their typed exceptions (error codes).
+        if (n == "RobotRaconteur.StopIteration")
+            err = RR_MAKE_SHARED<StopIterationException>(mg);
+        else if (n == "RobotRaconteur.OperationAborted")
+            err = RR_MAKE_SHARED<OperationAbortedException>(mg);
+        else
+            err.reset(new RobotRaconteurException(MessageErrorType_RemoteError, n, mg, std::string(),
+                                                  RR_INTRUSIVE_PTR<RRValue>()));
         if (!r->r->answer(Elem(), err))
             throw InvalidOperationException("the request was already answered");
         return 0;

@@ -1,6 +1,6 @@
 # Every member kind between a Julia client and a Julia service, two nodes over the intra
 # transport: objrefs, events, callbacks both ways, wires (broadcaster, unicast receiver,
-# peek and poke), pipes and memories. Generators are tested separately.
+# peek and poke), pipes, memories and generators.
 
 using Test
 using RobotRaconteur
@@ -38,6 +38,10 @@ object Root
     wire Sample command [writeonly]
     pipe Sample samples
     pipe double[] reports [readonly]
+    function int32{generator} count(int32 n)
+    function double{generator} accumulate(double{generator} x)
+    function void sink(string{generator} s)
+    function int32{generator} failing()
     memory double[] buf
     memory int16[*] grid
     memory cdouble[] cbuf [readonly]
@@ -58,7 +62,19 @@ mutable struct RootImpl
     fire::Function
     ask_scale::Function
     ask_notify::Function
+    count::Function
+    accumulate::Function
+    sink::Function
+    failing::Function
 end
+
+# A generator with a parameter and a close method.
+mutable struct Sink
+    got::Vector{String}
+    closed::Bool
+end
+(s::Sink)(x::String) = (push!(s.got, x); nothing)
+Base.close(s::Sink) = (s.closed = true)
 
 mutable struct ChildImpl
     label::String
@@ -81,10 +97,15 @@ try
     RR.register_service_type(node, ROBDEF)
     RR.start_intra_server(node)
     holder = Ref{Any}(nothing)
+    sinks = Sink[]
     impl = RootImpl(1.5, (a, b) -> a + b,
                     (name, v) -> send_event(holder[], "changed", name, v),
                     x -> call_callback(holder[], "scale", x),
-                    msg -> call_callback(holder[], "notify", msg))
+                    msg -> call_callback(holder[], "notify", msg),
+                    n -> Int32(1):Int32(n),
+                    () -> (acc = Ref(0.0); x -> (acc[] += x)),
+                    () -> (s = Sink(String[], false); push!(sinks, s); s),
+                    () -> (i = Ref(0); () -> (i[] += 1) <= 2 ? Int32(i[]) : error("generator broke")))
     root = ServiceObject(node, "$NS.Root", impl)
     holder[] = root
     svc = register_service(node, "members", root)
@@ -277,6 +298,51 @@ try
             big = set_memory(root, "buf", rand(1_000_000))   # replaces the served buffer
             @test length(buf) == 1_000_000
             @test read_memory(buf, 1, 1_000_000) == read_memory(big, 1, 1_000_000)
+        end
+
+        @testset "generators" begin
+            @test collect(call_function(c, "count", Int32(5))) == 1:5
+            @test collect(call_generator(c, "count", Int32(0))) == Int32[]
+            g = call_generator(c, "count", Int32(10))
+            @test next_value(g) == 1
+            @test something(try_next(g)) == 2
+            close(g)
+            @test try_next(g) === nothing   # finished locally
+            g = call_generator(c, "count", Int32(1))
+            @test next_value(g) == 1
+            @test_throws StopIteration next_value(g)
+
+            a = call_generator(c, "accumulate")
+            @test next_value(a, 1.0) == 1.0
+            @test next_value(a, 2.5) == 3.5
+            @test_throws ArgumentError next_value(a)
+            @test_throws ArgumentError collect(a)
+            abort(a)
+
+            s = call_generator(c, "sink")
+            @test try_next(s, "one") == Some(nothing)
+            next_value(s, "two")
+            close(s)
+            @test sinks[end].got == ["one", "two"]
+            @test sinks[end].closed
+
+            f = call_generator(c, "failing")
+            @test next_value(f) == 1
+            @test next_value(f) == 2
+            err = try
+                next_value(f); nothing
+            catch e
+                e
+            end
+            @test err isa RRError && occursin("generator broke", err.message)
+
+            # many generators at once
+            gs = [call_generator(c, "count", Int32(i)) for i in 1:20]
+            sums = Vector{Int}(undef, 20)
+            @sync for i in 1:20
+                @async sums[i] = sum(gs[i])
+            end
+            @test sums == [sum(1:i) for i in 1:20]
         end
 
         @testset "concurrent calls with callbacks" begin

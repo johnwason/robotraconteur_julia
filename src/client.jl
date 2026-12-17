@@ -110,6 +110,7 @@ end
 function call_function(c::Client, name::AbstractString, args...)
     n = String(name)
     m = member(c, n, :function)
+    is_generator(m) && return call_generator(c, n, args...)
     np = length(m.params)
     length(args) == np || throw(ArgumentError("function $n takes $np arguments, got $(length(args))"))
     elems = Elem[pack_value(args[i], m.params[i], c.types) for i in 1:np]

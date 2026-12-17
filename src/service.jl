@@ -214,6 +214,10 @@ function handle_request(o::ServiceObject, req::Ptr{Cvoid}, member::String, args:
         else
             jargs = Any[unpack(args[i], m.params[i], ctx) for i in eachindex(args)]
             r = getproperty(o.impl, sym)(jargs...)
+            if is_generator(m)
+                reply_generator(o, req, m, r)
+                return
+            end
             value = m.type.datatype == DT_VOID ? nothing : pack_value(r, m.type, ctx)
         end
         reply(req, value)

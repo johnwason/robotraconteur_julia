@@ -90,10 +90,13 @@ RR_INTRUSIVE_PTR<RR::MessageEntry> serve_memory(const RR_SHARED_PTR<HostServiceO
                                                 const RR_INTRUSIVE_PTR<RR::MessageEntry>& m,
                                                 const RR_SHARED_PTR<RR::Endpoint>& e);
 
-// Generators (server.cpp): register a generator server for the skel that received request r.
-int32_t request_add_generator(
-    const std::shared_ptr<Request>& r,
-    const std::function<RR_SHARED_PTR<RR::GeneratorServerBase>(int32_t, const RR_SHARED_PTR<RR::ServiceSkel>&)>& make);
+// Generators (server.cpp): register a generator server for the skel that received function
+// request r; make(index, skel, member, endpoint) creates it. Returns the index.
+typedef std::function<RR_SHARED_PTR<RR::GeneratorServerBase>(int32_t, const RR_SHARED_PTR<RR::ServiceSkel>&,
+                                                             const RR_SHARED_PTR<RR::FunctionDefinition>&,
+                                                             const RR_SHARED_PTR<RR::ServerEndpoint>&)>
+    MakeGenerator;
+int32_t request_add_generator(const std::shared_ptr<Request>& r, const MakeGenerator& make);
 
 } // namespace rrjl
 

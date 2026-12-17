@@ -45,6 +45,7 @@ typedef struct rrjl_object rrjl_object;
 typedef struct rrjl_wire_connection rrjl_wire_connection;
 typedef struct rrjl_pipe_endpoint rrjl_pipe_endpoint;
 typedef struct rrjl_memory rrjl_memory;
+typedef struct rrjl_generator rrjl_generator;
 
 /* The type of a value, from the service definition (TypeDefinition). The
  * numeric codes are the core's DataTypes, DataTypes_ArrayTypes and
@@ -98,7 +99,8 @@ enum
     RRJL_STREAM_WIRE_VALUE = 1,  /* a new wire value (coalesced: read the latest) */
     RRJL_STREAM_WIRE_CLOSED = 2,
     RRJL_STREAM_PIPE_PACKET = 3, /* packets are waiting (coalesced: receive until none) */
-    RRJL_STREAM_PIPE_CLOSED = 4
+    RRJL_STREAM_PIPE_CLOSED = 4,
+    RRJL_STREAM_GENERATOR_RELEASED = 5
 };
 
 RRJL_API int32_t rrjl_event_kind(const rrjl_event* ev);
@@ -301,6 +303,23 @@ RRJL_API int32_t rrjl_object_pipe_send(rrjl_object* o, const char* name, size_t 
 RRJL_API int32_t rrjl_object_pipe_receive(rrjl_object* o, const char* name, size_t name_len, rrjl_elem** out);
 RRJL_API int32_t rrjl_object_pipe_available(rrjl_object* o, const char* name, size_t name_len, int64_t* n);
 
+/* ---- Generators ------------------------------------------------------------------ */
+
+/* Call generator function name; args are its parameters without the generator parameter.
+ * Completion: RRJL_EV_OP with an rrjl_generator* from rrjl_event_take_handle. */
+RRJL_API int32_t rrjl_client_call_generator_async(rrjl_client* c, const char* name, size_t name_len,
+                                                  const rrjl_elem* const* args, int32_t nargs, int64_t op_id);
+/* param is NULL for a generator without a parameter. Completion: RRJL_EV_OP with elem 0 = the value (absent
+ * for void); the error RobotRaconteur.StopIteration at the end. */
+RRJL_API int32_t rrjl_generator_next_async(rrjl_generator* g, rrjl_queue* q, const rrjl_elem* param, int64_t op_id);
+/* Close (abort 0) or abort (abort 1). Completion: RRJL_EV_OP. */
+RRJL_API int32_t rrjl_generator_close_async(rrjl_generator* g, rrjl_queue* q, int32_t abort, int64_t op_id);
+RRJL_API void rrjl_generator_free(rrjl_generator* g);
+/* Answer a generator function call (kind 3) with a new generator: its Next (kind 5, elem 0 = the parameter),
+ * Close (6) and Abort (7) requests are posted to q as RRJL_EV_REQUEST with id. When the core drops the
+ * generator, an RRJL_EV_STREAM with value 5 (RRJL_STREAM_GENERATOR_RELEASED) and the same id is posted. */
+RRJL_API int32_t rrjl_request_reply_generator(rrjl_request* r, rrjl_queue* q, int64_t id);
+
 /* ---- Memories (numeric element types) ------------------------------------------ */
 
 /* A client of memory name. Each access is one RR request, run on a pool thread. */
@@ -320,7 +339,8 @@ RRJL_API int32_t rrjl_memory_read_async(rrjl_memory* m, rrjl_queue* q, const uin
 RRJL_API int32_t rrjl_memory_write_async(rrjl_memory* m, rrjl_queue* q, const uint64_t* pos, const rrjl_elem* data,
                                          const uint64_t* count, int32_t n, int64_t op_id);
 
-/* Request kinds: 1 property get, 2 property set, 3 function call, 4 client callback. Arguments are the
+/* Request kinds: 1 property get, 2 property set, 3 function call, 4 client callback, 5 generator next,
+ * 6 generator close, 7 generator abort. Arguments are the
  * event's elems: the value for a set, the parameters in order for a function or callback. */
 RRJL_API int32_t rrjl_request_kind(const rrjl_request* r);
 /* The client endpoint of a service request (for rrjl_object_callback_call_async); 0 for a callback. */
