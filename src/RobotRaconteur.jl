@@ -26,7 +26,13 @@ export RRError, Node, Client, Service, connect_service, disconnect, get_property
        JsonCodec, encode_value, decode_value, encode_document, decode_document, add_service_definition,
        # node services and security
        RRTimer, create_timer, start_timer, stop_timer, set_log_level, set_log_handler, node_time,
-       SecurityPolicy, current_user
+       SecurityPolicy, current_user,
+       # subscriptions and discovery
+       ServiceSubscription, WireSubscription, PipeSubscription, SubscriptionClientID, ServiceInfo, NodeInfo,
+       subscribe_service, subscribe_service_by_type, connected_clients, default_client,
+       add_client_connect_listener, add_client_disconnect_listener, add_client_connect_failed_listener,
+       subscribe_wire, subscribe_pipe, set_out_value_all, send_packet_all, active_connection_count,
+       find_service_by_type, find_node_by_name
 
 # The native library. RRJL_LIB overrides the development build's location.
 const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))
@@ -68,5 +74,6 @@ include("memory.jl")
 include("generators.jl")
 include("json.jl")
 include("nodeext.jl")
+include("subscription.jl")
 
 end

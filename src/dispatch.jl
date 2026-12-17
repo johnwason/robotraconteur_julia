@@ -24,6 +24,7 @@ struct OpResult
     handle::Ptr{Cvoid}          # a wire connection or pipe endpoint (owned by the receiver), or C_NULL
     value::Int64                # an integer result (a pipe packet number)
     ts::Tuple{Int64,Int32}      # a wire value's timestamp
+    text::String                # a text result (discovery records)
 end
 
 mutable struct Dispatcher
@@ -163,7 +164,7 @@ function handle_event(d::Dispatcher, ev::Ptr{Cvoid})
         value = @ccall librrjl.rrjl_event_value(ev::Ptr{Cvoid})::Int64
         sec = Ref{Int64}(0); nsec = Ref{Int32}(0)
         @ccall librrjl.rrjl_event_timespec(ev::Ptr{Cvoid}, sec::Ptr{Int64}, nsec::Ptr{Int32})::Cvoid
-        res = OpResult(event_error(ev), event_elems(ev), client, handle, value, (sec[], nsec[]))
+        res = OpResult(event_error(ev), event_elems(ev), client, handle, value, (sec[], nsec[]), event_member(ev))
         ch = @lock d.lock pop!(d.ops, id, nothing)
         if ch === nothing
             # Nobody waits (the waiter gave up): release what the op produced. A handle's

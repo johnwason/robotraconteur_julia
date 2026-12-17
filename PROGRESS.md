@@ -9,7 +9,7 @@ report is below.
 |---|---|---|
 | 1. Pack and unpack every data type | done | `test/unit/test_pack.jl`: 215 checks, in Julia and through a Julia service over `rr+intra` |
 | 2. Every member type, client and service, plus broadcasters | done (Julia to Julia; C++ peers in M4) | `test/unit/test_members.jl`: every member kind between two nodes over `rr+intra` |
-| 3. Subscriptions, discovery, security, timers, logging, JSON codec | not started | |
+| 3. Subscriptions, discovery, security, timers, logging, JSON codec | done | `test/unit/test_json_codec.jl` (port of `test_json_codec.py`, pulled types with two nodes), `test_node.jl` (timers, node time, log handler, password auth), `test_subscription.jl` (discovery and subscriptions over `rr+intra`) |
 | 4. Interop and crosscheck tests | not started | |
 | 5. Reynard, packaging, README, CI | not started | |
 
@@ -127,7 +127,9 @@ None for Phase 2. Risks and open items:
 - **Service pipes** send to every connected endpoint with no backlog limit (no `PipeBroadcaster` flow control),
   and receive from any endpoint. A slow client can make the core queue packets for it.
 - **Callbacks to clients** go to the endpoint of the current request (`current_endpoint()`) or one given
-  explicitly; the service has no list of connected clients yet (M3, with the service listener).
+  explicitly; the service has no list of connected clients yet (needs a service listener).
+- **Discovery** is tested only over `rr+intra`, whose discovery stays in the process. TCP and local discovery
+  use the same native path but are not tested (no network in tests, by rule).
 - **Generators abandoned by a client** are dropped by the core's idle cleanup; the Julia side is told through an
   `RRJL_STREAM_GENERATOR_RELEASED` event from the native destructor.
 - **Request teardown:** a request dropped after its node shut down is answered from its destructor, through a
@@ -149,7 +151,12 @@ None for Phase 2. Risks and open items:
 - 2026-12-16: the core never sends a broadcaster's initial wire value to a new client (it goes out before the
   connect reply and is dropped). The client peeks once after connecting, as Lua does
   (`robotraconteur_lua/docs/upstream-proposals/wire-initial-value-before-connect-reply.md`). Seen with core trace
-  logging: "Received packet for unconnected wire".
+  logging: "Received packet for unconnected wire". Milestone 3 moved the peek into the stub's wire client
+  (`PeekingWireClient::CreateNewWireConnection`, called after the connect reply), so the core's wire
+  subscriptions get the value too: without it, `test_subscription.jl` never saw the initial value.
+  `connect_wire` still waits for its own peek, so the value is there when it returns.
+- 2026-12-16: subscription paths are relative to the root in Julia (`"child"`); the core's form is `"*.child"`,
+  and a path given without the prefix silently never connects.
 - 2026-12-16: `ServiceSkel::Init` does not create wire and pipe servers (generated skels do), so `HostSkel::Init`
   calls `InitWireServers` and `InitPipeServers` itself.
 - 2026-12-16: client memory accesses are synchronous core requests, so they run on a pool thread and complete as
@@ -159,12 +166,23 @@ None for Phase 2. Risks and open items:
 
 ## Next
 
-- Phase 2 milestone 3: subscriptions, discovery (off in tests: intra and local transports only), security,
-  timers, logging (`set_log_level` exists), and the JSON codec with `test_json_codec.py` ported.
+- Phase 2 milestone 4: port `ServiceTestClient` 1–3 as interop tests against the C++ test server, and serve
+  `ServiceTest` 1–3 from Julia for the C++ crosscheck clients.
 - Cross-language checks of the pod, namedarray and varvalue wire formats against the C++ test server come in
   milestone 4 (`TestService3`).
 
 ## Session log
+
+### 2026-12-16 (session 1, continued): Phase 2 milestone 3
+- JSON codec (`JsonCodec`, options as properties, pulled service types), timers (coalesced, a tick is skipped
+  while the handler runs), log handler and level, node time, password authentication with `SecurityPolicy` and
+  `current_user()`, subscriptions (by URL and by type, connect/disconnect/failed listeners, default client,
+  wire and pipe subscriptions, objref paths) and discovery (`find_service_by_type`, `find_node_by_name`).
+- Found by the tests: the broadcaster initial-value drop also hits the core's wire subscriptions (fixed in the
+  stub's wire client); timer handlers piled up as tasks (fixed by skipping busy ticks); an anonymous connect to a
+  `requirevaliduser` service succeeds and only its requests fail.
+- Verified: `scripts/podman.sh test --repeat 3` gave 48 passed, 0 failed (8 files, 1 and 4 threads).
+  `nm -D` shows only `rrjl_*` exports.
 
 ### 2026-12-16 (session 1, continued): Phase 2 milestone 2
 - Native: service objects with an objref registry (replacing a child releases its service path), events and
