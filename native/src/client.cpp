@@ -313,7 +313,16 @@ int32_t rrjl_node_register_service_type(rrjl_node* n, const char* def, size_t de
 {
     RRJL_TRY
     {
-        n->node->RegisterServiceType(RR_MAKE_SHARED<StubFactory>(str(def, def_len)));
+        RR_SHARED_PTR<StubFactory> f = RR_MAKE_SHARED<StubFactory>(str(def, def_len));
+        // Verify against the types the node already has (imports resolve there), as the
+        // client does for pulled types.
+        std::vector<RR_SHARED_PTR<ServiceDefinition> > defs;
+        for (const std::string& name : n->node->GetRegisteredServiceTypes())
+            if (name != f->GetServiceName())
+                defs.push_back(n->node->GetServiceType(name)->ServiceDef());
+        defs.push_back(f->ServiceDef());
+        VerifyServiceDefinitions(defs);
+        n->node->RegisterServiceType(f);
         return 0;
     }
     RRJL_CATCH(-1)

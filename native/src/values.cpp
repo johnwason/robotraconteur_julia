@@ -66,6 +66,9 @@ int32_t rrjl_elem_header(const rrjl_elem* e, rrjl_elem_header_t* out)
         const RR_INTRUSIVE_PTR<MessageElement>& m = e->e;
         out->datatype = m->ElementType;
         out->count = m->DataCount;
+        // DataCount is only maintained by the serializer; local elements use the data's own size.
+        if (RR_INTRUSIVE_PTR<RRBaseArray> a = RR_DYNAMIC_POINTER_CAST<RRBaseArray>(m->GetData()))
+            out->count = a->size();
         int32_t num = 0;
         out->has_number = MessageElement_GetElementNumber(m, num) ? 1 : 0;
         out->number = num;

@@ -2,7 +2,35 @@
 
 ## Status
 
-**Phase 1 (feasibility spike) is complete. Recommendation: go.** Phase 2 waits for the user's decision.
+**Phase 2 is in progress.** The user said go on 2026-12-16. Phase 1 (the feasibility spike) is complete; its
+report is below.
+
+| Phase 2 milestone | Status | Evidence |
+|---|---|---|
+| 1. Pack and unpack every data type | done | `test/unit/test_pack.jl`: 215 checks, in Julia and through a Julia service over `rr+intra` |
+| 2. Every member type, client and service, plus broadcasters | not started | |
+| 3. Subscriptions, discovery, security, timers, logging, JSON codec | not started | |
+| 4. Interop and crosscheck tests | not started | |
+| 5. Reynard, packaging, README, CI | not started | |
+
+### Value mapping (milestone 1)
+
+| RR type | Julia |
+|---|---|
+| numeric scalar | `Float64`, `Float32`, `Int8`…`UInt64`, `ComplexF64`, `ComplexF32`, `Bool`. Packing converts exactly (`InexactError` otherwise). |
+| `T[]`, `T[n]`, `T[n-]` | `Vector{T}`, with lengths checked |
+| `T[*]`, `T[m,n]` | `Array{T,N}`, column-major, no transpose (one `memcpy`) |
+| string | `String` (UTF-8, NULs allowed) |
+| structure | `RRStructure(type; fields...)` with property access; `nothing` for null. NamedTuples, Dicts and any object with the field properties also pack. |
+| pod | `RRPod`; `pod[]` is `Vector{RRPod}`, `pod[*]` is `Array{RRPod,N}` |
+| namedarray | `RRNamedArray{T} <: AbstractVector{T}` over the flat data, with field access (nested namedarrays, array fields). Arrays are `Vector`/`Array` of them. A flat numeric vector, a NamedTuple or a Dict of fields also pack. |
+| enum | `Int32`; a `Symbol` or `String` value name also packs |
+| `T{list}`, `T{int32}`, `T{string}` | `Vector{Any}`, `Dict{Int32,Any}`, `Dict{String,Any}`; `nothing` for null |
+| varvalue | Unpacks to `VarValue(data, "type")`. Packing infers the type from the Julia type (`Int16[1,2]` is `int16[]`, `2.5` is `double[]`, a `Vector` of other values is `varvalue{list}`), or takes a `VarValue`. |
+
+Definitions: `librrjl` dumps each service definition as tab-separated lines with every named type resolved
+(`native/src/defs.cpp`). Julia parses each one once per node or client (`TypeContext`, `src/types.jl`), so packing
+needs no ccall per type lookup.
 
 | Step | Status | Evidence |
 |---|---|---|
@@ -118,12 +146,19 @@ None for Phase 2. Risks and open items:
 
 ## Next
 
-- Wait for the user's go or no-go on Phase 2.
-- On a go, start with Phase 2 milestone 1: pack and unpack every data type, with unit round trips. Design the
-  value types first (`RRStructure` with `getproperty`, namedarrays and pods), comparing Lua's
-  `docs/value-types.md`.
+- Phase 2 milestone 2: every member type. Start with objrefs (native registry, D5) and callbacks (bounded pool
+  thread wait), then wires and pipes, memories and generators, and broadcasters.
+- Cross-language checks of the pod, namedarray and varvalue wire formats against the C++ test server come in
+  milestone 4 (`TestService3`).
 
 ## Session log
+
+### 2026-12-16 (session 1, continued): Phase 2 milestone 1
+- Packer for every value type, and definition dumps. Fixes found by the tests: `DataCount` is stale on local
+  elements (the header now uses the array size), and registering a robdef did not verify it (it now runs
+  `VerifyServiceDefinitions`).
+- Verified: `scripts/podman.sh test` gave 8 passed, 0 failed (the unit test and the spikes, with 1 and 4
+  threads).
 
 ### 2026-12-16 (session 1)
 - Repo scaffold. Image `localhost/rr-julia-dev` built (Julia 1.13.5, sha256 verified). Core built statically

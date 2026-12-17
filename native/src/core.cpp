@@ -285,6 +285,8 @@ int32_t rrjl_elem_info(const rrjl_elem* e, int32_t* datatype, size_t* count)
     {
         *datatype = e->e->ElementType;
         *count = e->e->DataCount;
+        if (RR_INTRUSIVE_PTR<RRBaseArray> a = RR_DYNAMIC_POINTER_CAST<RRBaseArray>(e->e->GetData()))
+            *count = a->size();
         return 0;
     }
     RRJL_CATCH(-1)

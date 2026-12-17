@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the tests inside the dev container (scripts/podman.sh test), against librrjl in build/native.
-#   scripts/test.sh [--repeat N] [test files...]   default: test/spike/*.jl, each with 1 and 4 Julia threads
+#   scripts/test.sh [--repeat N] [test files...]   default: test/unit/*.jl and test/spike/*.jl, each with 1 and 4 Julia threads
 # Every file runs in its own process. REPEAT=N in the environment works like --repeat N.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,7 +12,7 @@ while [ $# -gt 0 ]; do
     *) files+=("$1"); shift ;;
   esac
 done
-[ ${#files[@]} -eq 0 ] && files=(test/spike/threading.jl test/spike/client.jl test/spike/service.jl)
+[ ${#files[@]} -eq 0 ] && files=(test/unit/*.jl test/spike/threading.jl test/spike/client.jl test/spike/service.jl)
 
 export RR_TEST_BIN=${RR_TEST_BIN:-$PWD/build/rr/test/out_reldebug/bin}
 export RR_SOURCE_DIR=${RR_SOURCE_DIR:-$(cd .. && pwd)/robotraconteur}
