@@ -66,6 +66,49 @@ void elem_out(const Elem& v, rrjl_elem** out)
 }
 
 int32_t timeout_of(const RR_SHARED_PTR<RobotRaconteurNode>& n) { return static_cast<int32_t>(n->GetRequestTimeout()); }
+
+// RR core sends a broadcaster's current value before the connect reply, and the client drops it
+// (no connection yet; see robotraconteur_lua's upstream proposal
+// wire-initial-value-before-connect-reply.md). The core makes each client connection here, after
+// the connect reply, both for our own connects and for its subscriptions; so peek the value once
+// and feed it in. A newer packet wins: the connection keeps only newer timestamps.
+class PeekingWireClient : public WireClient<Elem>
+{
+  public:
+    PeekingWireClient(const std::string& name, const RR_SHARED_PTR<ServiceStub>& stub,
+                      MemberDefinition_Direction direction)
+        // Wire and WireClientBase are virtual bases: the most derived class constructs them.
+        : Wire<Elem>(RR_NULL_FN), WireClientBase(name, stub, direction), WireClient<Elem>(name, stub, direction)
+    {}
+
+  protected:
+    RR_SHARED_PTR<WireConnectionBase> CreateNewWireConnection(MemberDefinition_Direction direction) RR_OVERRIDE
+    {
+        RR_SHARED_PTR<WireConnectionBase> conn = WireClient<Elem>::CreateNewWireConnection(direction);
+        if (direction == MemberDefinition_Direction_writeonly)
+            return conn;
+        try
+        {
+            RR_WEAK_PTR<WireConnectionBase> wc = conn;
+            AsyncPeekInValue(
+                [wc](const Elem& v, const TimeSpec& ts, const RRErr& err) {
+                    RR_SHARED_PTR<WireConnectionBase> c = wc.lock();
+                    if (err || !v || !c)
+                        return;
+                    try
+                    {
+                        c->WirePacketReceived(ts, v);
+                    }
+                    catch (...)
+                    {}
+                },
+                timeout_of(GetNode()));
+        }
+        catch (...)
+        {}
+        return conn;
+    }
+};
 } // namespace
 
 // ---- client stub streams
@@ -80,7 +123,7 @@ void DynamicStub::init_streams()
     for (const RR_SHARED_PTR<MemberDefinition>& m : objtype->Members)
     {
         if (RR_SHARED_PTR<WireDefinition> w = RR_DYNAMIC_POINTER_CAST<WireDefinition>(m))
-            wires_[w->Name] = RR_MAKE_SHARED<WireClient<Elem> >(w->Name, self, w->Direction());
+            wires_[w->Name] = RR_MAKE_SHARED<PeekingWireClient>(w->Name, self, w->Direction());
         else if (RR_SHARED_PTR<PipeDefinition> p = RR_DYNAMIC_POINTER_CAST<PipeDefinition>(m))
             pipes_[p->Name] = RR_MAKE_SHARED<PipeClient<Elem> >(p->Name, self, p->IsUnreliable(), p->Direction());
     }

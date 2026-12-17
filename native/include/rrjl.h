@@ -49,6 +49,9 @@ typedef struct rrjl_generator rrjl_generator;
 typedef struct rrjl_json rrjl_json;
 typedef struct rrjl_timer rrjl_timer;
 typedef struct rrjl_security rrjl_security;
+typedef struct rrjl_subscription rrjl_subscription;
+typedef struct rrjl_wire_subscription rrjl_wire_subscription;
+typedef struct rrjl_pipe_subscription rrjl_pipe_subscription;
 
 /* The type of a value, from the service definition (TypeDefinition). The
  * numeric codes are the core's DataTypes, DataTypes_ArrayTypes and
@@ -105,6 +108,11 @@ enum
     RRJL_STREAM_PIPE_CLOSED = 4,
     RRJL_STREAM_GENERATOR_RELEASED = 5,
     RRJL_STREAM_TIMER = 6,           /* a timer tick (coalesced) */
+    RRJL_STREAM_SUB_CONNECTED = 10,  /* member = node id \t service name */
+    RRJL_STREAM_SUB_DISCONNECTED = 11,
+    RRJL_STREAM_SUB_CONNECT_FAILED = 12, /* member = node id \t service name \t error */
+    RRJL_STREAM_SUB_WIRE_VALUE = 13, /* coalesced */
+    RRJL_STREAM_SUB_PIPE_PACKET = 14, /* coalesced */
     RRJL_STREAM_LOG = 100            /* 100 + level: a log record, member = the formatted record */
 };
 
@@ -381,6 +389,54 @@ RRJL_API void rrjl_security_free(rrjl_security* s);
 /* As rrjl_node_register_service_object, with a security policy (NULL: none). */
 RRJL_API rrjl_service* rrjl_node_register_service_secure(rrjl_node* n, const char* name, size_t name_len,
                                                          rrjl_object* o, rrjl_security* s);
+
+/* ---- Subscriptions and discovery ------------------------------------------------------- */
+
+/* Client connect, disconnect and connect-failure events go to q as RRJL_EV_STREAM with id. */
+RRJL_API rrjl_subscription* rrjl_subscribe_service(rrjl_node* n, rrjl_queue* q, const char* const* urls,
+                                                   const size_t* url_lens, int32_t nurls, const char* username,
+                                                   size_t username_len, const rrjl_elem* credentials, int64_t id);
+RRJL_API rrjl_subscription* rrjl_subscribe_service_by_type(rrjl_node* n, rrjl_queue* q, const char* const* types,
+                                                           const size_t* type_lens, int32_t ntypes, int64_t id);
+/* Fills out with up to cap new client handles (completions of their ops go to q); returns the count. */
+RRJL_API int32_t rrjl_subscription_clients(rrjl_subscription* s, rrjl_queue* q, rrjl_client** out, int32_t cap);
+/* Completion: RRJL_EV_OP with the client from rrjl_event_take_client. timeout_ms -1: forever. */
+RRJL_API int32_t rrjl_subscription_default_client_async(rrjl_subscription* s, rrjl_queue* q, int32_t timeout_ms,
+                                                        int64_t op_id);
+RRJL_API int32_t rrjl_subscription_close(rrjl_subscription* s);
+RRJL_API void rrjl_subscription_free(rrjl_subscription* s);
+/* The same for every handle of one client object. */
+RRJL_API uint64_t rrjl_client_key(const rrjl_client* c);
+
+RRJL_API rrjl_wire_subscription* rrjl_subscription_wire(rrjl_subscription* s, const char* name, size_t name_len,
+                                                        const char* path, size_t path_len);
+RRJL_API int32_t rrjl_wiresub_in_value(rrjl_wire_subscription* w, rrjl_elem** out, int64_t* sec, int32_t* nsec);
+RRJL_API int32_t rrjl_wiresub_set_out_value_all(rrjl_wire_subscription* w, const rrjl_elem* value);
+RRJL_API int32_t rrjl_wiresub_active_count(rrjl_wire_subscription* w);
+RRJL_API int32_t rrjl_wiresub_set_lifespan(rrjl_wire_subscription* w, int32_t ms);
+RRJL_API int32_t rrjl_wiresub_set_listener(rrjl_wire_subscription* w, rrjl_queue* q, int64_t id);
+RRJL_API int32_t rrjl_wiresub_close(rrjl_wire_subscription* w);
+RRJL_API void rrjl_wiresub_free(rrjl_wire_subscription* w);
+
+RRJL_API rrjl_pipe_subscription* rrjl_subscription_pipe(rrjl_subscription* s, const char* name, size_t name_len,
+                                                        const char* path, size_t path_len);
+RRJL_API int32_t rrjl_pipesub_receive(rrjl_pipe_subscription* p, rrjl_elem** out);
+RRJL_API int64_t rrjl_pipesub_available(rrjl_pipe_subscription* p);
+RRJL_API int32_t rrjl_pipesub_active_count(rrjl_pipe_subscription* p);
+RRJL_API int32_t rrjl_pipesub_send_all(rrjl_pipe_subscription* p, const rrjl_elem* value);
+RRJL_API int32_t rrjl_pipesub_set_listener(rrjl_pipe_subscription* p, rrjl_queue* q, int64_t id);
+RRJL_API int32_t rrjl_pipesub_close(rrjl_pipe_subscription* p);
+RRJL_API void rrjl_pipesub_free(rrjl_pipe_subscription* p);
+
+/* Completion: RRJL_EV_OP, member = one line per service: name, root object type, implements (comma), node id,
+ * node name, URLs (comma), tab-separated. */
+RRJL_API int32_t rrjl_find_service_by_type_async(rrjl_node* n, rrjl_queue* q, const char* type, size_t type_len,
+                                                 const char* const* schemes, const size_t* scheme_lens,
+                                                 int32_t nschemes, int32_t timeout_ms, int64_t op_id);
+/* Completion: RRJL_EV_OP, member = one line per node: node id, node name, URLs (comma), tab-separated. */
+RRJL_API int32_t rrjl_find_node_by_name_async(rrjl_node* n, rrjl_queue* q, const char* name, size_t name_len,
+                                              const char* const* schemes, const size_t* scheme_lens,
+                                              int32_t nschemes, int32_t timeout_ms, int64_t op_id);
 
 /* ---- JSON codec (the core's JsonCodec over packed values) ------------------------------- */
 
