@@ -209,3 +209,65 @@ function dispatch_client_event(c::Client, name::String, elems::Vector{Any})
         errormonitor(@async f(args...))
     end
 end
+
+# ---- object locks, monitor locks, service attributes
+
+"""
+    request_object_lock(c; client_lock=false) -> String
+
+Lock the object behind `c` (and its children) for this user, or with `client_lock=true` for this
+client connection only. Returns the core's result ("OK").
+"""
+function request_object_lock(c::Client; client_lock::Bool = false)
+    res = run_op(c.node) do id
+        @ccall librrjl.rrjl_client_request_lock_async(live(c)::Ptr{Cvoid}, Int32(client_lock)::Int32, id::Int64)::Int32
+    end
+    res.text
+end
+
+"""Release a lock taken with `request_object_lock`. Returns the core's result ("OK")."""
+function release_object_lock(c::Client)
+    res = run_op(c.node) do id
+        @ccall librrjl.rrjl_client_release_lock_async(live(c)::Ptr{Cvoid}, id::Int64)::Int32
+    end
+    res.text
+end
+
+"""
+    monitor_enter(c; timeout=nothing)
+
+Take the monitor lock of the object behind `c`: other clients (and a service that checks monitor
+locks) wait until `monitor_exit`. Prefer `monitor(f, c)`.
+"""
+function monitor_enter(c::Client; timeout = nothing)
+    ms = timeout === nothing ? Int32(-1) : Int32(round(timeout * 1000))
+    run_op(c.node) do id
+        @ccall librrjl.rrjl_client_monitor_enter_async(live(c)::Ptr{Cvoid}, ms::Int32, id::Int64)::Int32
+    end
+    return
+end
+
+function monitor_exit(c::Client)
+    run_op(c.node) do id
+        @ccall librrjl.rrjl_client_monitor_exit_async(live(c)::Ptr{Cvoid}, id::Int64)::Int32
+    end
+    return
+end
+
+"""Run `f()` holding the monitor lock of the object behind `c`."""
+function monitor(f, c::Client; timeout = nothing)
+    monitor_enter(c; timeout)
+    try
+        return f()
+    finally
+        monitor_exit(c)
+    end
+end
+
+"""The attributes the service registered (a Dict of String to values)."""
+function service_attributes(c::Client)
+    res = run_op(c.node) do id
+        @ccall librrjl.rrjl_client_attributes_async(live(c)::Ptr{Cvoid}, id::Int64)::Int32
+    end
+    unpack(res.elems[1], parse_type("varvalue{string}"), c.types)
+end

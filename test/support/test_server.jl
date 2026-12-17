@@ -29,6 +29,9 @@ function start()
     timer = Timer(30) do _
         isready(started) || put!(started, false)
     end
+    # scripts/test.sh kills a server its Julia process left behind (a timeout), by this pid
+    pidfile = Base.get(ENV, "RRJL_TEST_PIDFILE", "")
+    isempty(pidfile) || open(io -> println(io, getpid(proc)), pidfile, "a")
     ok = take!(started)
     close(timer)
     ok || (kill(proc); error("C++ test server did not start"))
