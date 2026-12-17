@@ -10,7 +10,14 @@ module RobotRaconteur
 
 export RRError, Node, Client, Service, connect_service, disconnect, get_property, set_property,
        call_function, add_event_listener, register_service_type, start_tcp_server,
-       register_service, shutdown, RRStructure, RRPod, RRNamedArray, VarValue
+       register_service, shutdown, RRStructure, RRPod, RRNamedArray, VarValue,
+       # objrefs, events, callbacks
+       ServiceObject, set_objref, get_objref, send_event, set_callback, call_callback, current_endpoint,
+       # wires and pipes
+       TimeSpec, WireConnection, PipeEndpoint, WireBroadcaster, WireUnicastReceiver, ServicePipe,
+       connect_wire, connect_pipe, in_value, out_value, try_in_value, try_out_value, set_out_value, set_lifespan,
+       add_value_listener, add_close_listener, add_packet_listener, peek_in_value, peek_out_value,
+       poke_out_value, send_packet, receive_packet, try_receive_packet, available, endpoint_index
 
 # The native library. RRJL_LIB overrides the development build's location.
 const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))
@@ -47,5 +54,6 @@ include("pack.jl")
 include("node.jl")
 include("client.jl")
 include("service.jl")
+include("streams.jl")
 
 end

@@ -9,12 +9,21 @@ const EV_TEST = Int32(1)
 const EV_OP = Int32(2)
 const EV_EVENT = Int32(3)
 const EV_REQUEST = Int32(4)
+const EV_STREAM = Int32(6)
+
+const STREAM_WIRE_VALUE = 1
+const STREAM_WIRE_CLOSED = 2
+const STREAM_PIPE_PACKET = 3
+const STREAM_PIPE_CLOSED = 4
 
 """Result of an async op, extracted from its queue event by the drainer."""
 struct OpResult
     error::Union{Nothing,RRError}
     elems::Vector{Any}          # Elem or nothing, in order
-    client::Ptr{Cvoid}          # a connect result (owned by the receiver), or C_NULL
+    client::Ptr{Cvoid}          # a connect or objref result (owned by the receiver), or C_NULL
+    handle::Ptr{Cvoid}          # a wire connection or pipe endpoint (owned by the receiver), or C_NULL
+    value::Int64                # an integer result (a pipe packet number)
+    ts::Tuple{Int64,Int32}      # a wire value's timestamp
 end
 
 mutable struct Dispatcher
@@ -23,8 +32,8 @@ mutable struct Dispatcher
     task::Union{Nothing,Task}
     lock::ReentrantLock
     ops::Dict{Int64,Channel{OpResult}}
-    listeners::Dict{Int64,Any}       # listener id -> Client
-    services::Dict{Int64,Any}        # service id -> Service
+    listeners::Dict{Int64,Any}       # listener id -> Client, wire connection, pipe endpoint, ...
+    services::Dict{Int64,Any}        # service object id -> ServiceObject
     next_id::Threads.Atomic{Int64}
     closed::Bool
     test_handler::Any                # f(id) for RRJL_EV_TEST events, or nothing
@@ -150,10 +159,16 @@ function handle_event(d::Dispatcher, ev::Ptr{Cvoid})
         h === nothing || h(id)
     elseif kind == EV_OP
         client = @ccall librrjl.rrjl_event_take_client(ev::Ptr{Cvoid})::Ptr{Cvoid}
-        res = OpResult(event_error(ev), event_elems(ev), client)
+        handle = @ccall librrjl.rrjl_event_take_handle(ev::Ptr{Cvoid})::Ptr{Cvoid}
+        value = @ccall librrjl.rrjl_event_value(ev::Ptr{Cvoid})::Int64
+        sec = Ref{Int64}(0); nsec = Ref{Int32}(0)
+        @ccall librrjl.rrjl_event_timespec(ev::Ptr{Cvoid}, sec::Ptr{Int64}, nsec::Ptr{Int32})::Cvoid
+        res = OpResult(event_error(ev), event_elems(ev), client, handle, value, (sec[], nsec[]))
         ch = @lock d.lock pop!(d.ops, id, nothing)
         if ch === nothing
-            # Nobody waits (the waiter gave up): release what the op produced.
+            # Nobody waits (the waiter gave up): release what the op produced. A handle's
+            # type is known only to its waiter, so an orphaned one leaks (rare: a waiter
+            # leaves only when the dispatcher closes).
             client == C_NULL || @ccall librrjl.rrjl_client_free(client::Ptr{Cvoid})::Cvoid
         else
             put!(ch, res)
@@ -163,16 +178,26 @@ function handle_event(d::Dispatcher, ev::Ptr{Cvoid})
         c === nothing || dispatch_client_event(c, event_member(ev), event_elems(ev))
     elseif kind == EV_REQUEST
         req = @ccall librrjl.rrjl_event_take_request(ev::Ptr{Cvoid})::Ptr{Cvoid}
-        s = @lock d.lock get(d.services, id, nothing)
+        target = @lock d.lock begin
+            t = get(d.services, id, nothing)
+            t === nothing ? get(d.listeners, id, nothing) : t
+        end
         args = event_elems(ev)
         member = event_member(ev)
-        if s === nothing
+        if target === nothing
             @ccall librrjl.rrjl_request_free(req::Ptr{Cvoid})::Cvoid   # answered with an error
         else
             # Each request runs in its own task, so a handler may itself make blocking RR calls
             # (whose completions this drainer delivers) without deadlock.
-            errormonitor(@async handle_request(s, req, member, args))
+            errormonitor(@async handle_request(target, req, member, args))
         end
+    elseif kind == EV_STREAM
+        target = @lock d.lock begin
+            t = get(d.listeners, id, nothing)
+            t === nothing ? get(d.services, id, nothing) : t
+        end
+        target === nothing || handle_stream(target, event_member(ev),
+                                            @ccall librrjl.rrjl_event_value(ev::Ptr{Cvoid})::Int64)
     end
     return
 end

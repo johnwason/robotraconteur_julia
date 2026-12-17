@@ -1,0 +1,244 @@
+# Every member kind between a Julia client and a Julia service, two nodes over the intra
+# transport: objrefs, events, callbacks both ways, wires (broadcaster, unicast receiver,
+# peek and poke) and pipes. Memories and generators are tested separately.
+
+using Test
+using RobotRaconteur
+const RR = RobotRaconteur
+
+const NS = "experimental.julia_members"
+const ROBDEF = """
+service $NS
+
+stdver 0.10
+
+struct Sample
+    field double t
+    field int32[] data
+end
+
+object Root
+    property double value
+    function double add(double a, double b)
+    function void fire(string name, double v)
+    event changed(string name, double v)
+    callback double scale(double x)
+    callback void notify(string msg)
+    function double ask_scale(double x)
+    function void ask_notify(string msg)
+    objref Child child
+    objref Child[] items
+    objref Child{string} named
+    objref Child missing
+    wire double[] state [readonly]
+    wire Sample command [writeonly]
+    pipe Sample samples
+    pipe double[] reports [readonly]
+end
+
+object Child
+    property string label
+    function int32 twice(int32 x)
+    wire int32 counter [readonly]
+end
+"""
+
+mutable struct RootImpl
+    value::Float64
+    add::Function
+    fire::Function
+    ask_scale::Function
+    ask_notify::Function
+end
+
+mutable struct ChildImpl
+    label::String
+    twice::Function
+end
+
+"""Wait until f() is true, or fail after timeout seconds."""
+function wait_until(f; timeout = 10.0)
+    t0 = time()
+    while !f()
+        time() - t0 > timeout && return false
+        sleep(0.01)
+    end
+    true
+end
+
+node = RR.Node(name = "$NS.service", request_timeout_ms = 10_000)
+cnode = RR.Node(name = "$NS.client", request_timeout_ms = 10_000)
+try
+    RR.register_service_type(node, ROBDEF)
+    RR.start_intra_server(node)
+    holder = Ref{Any}(nothing)
+    impl = RootImpl(1.5, (a, b) -> a + b,
+                    (name, v) -> send_event(holder[], "changed", name, v),
+                    x -> call_callback(holder[], "scale", x),
+                    msg -> call_callback(holder[], "notify", msg))
+    root = ServiceObject(node, "$NS.Root", impl)
+    holder[] = root
+    svc = register_service(node, "members", root)
+    set_objref(root, "child", ChildImpl("only", x -> 2x))
+    for i in 0:2
+        set_objref(root, "items", ChildImpl("item $i", x -> 2x + i); index = i)
+    end
+    set_objref(root, "named", ChildImpl("alpha", x -> -x); index = "a")
+
+    state = WireBroadcaster(root, "state")
+    set_out_value(state, [1.0, 2.0])               # set before any client connects
+    command = WireUnicastReceiver(root, "command")
+    got_command = Channel{Any}(16)
+    add_value_listener((v, ts) -> put!(got_command, v), command)
+    samples = ServicePipe(root, "samples")
+    add_packet_listener(samples) do p
+        while (r = try_receive_packet(p)) !== nothing
+            s = something(r)
+            send_packet(p, RRStructure("$NS.Sample"; t = s.t + 1, data = s.data .* 2))
+        end
+    end
+    reports = ServicePipe(root, "reports")
+
+    c = connect_service(cnode, "rr+intra:///?nodename=$NS.service&service=members")
+
+    @testset "members" begin
+        @testset "property and function" begin
+            @test get_property(c, "value") == 1.5
+            set_property(c, "value", 2.5)
+            @test impl.value == 2.5
+            @test call_function(c, "add", 2.0, 3.0) == 5.0
+        end
+
+        @testset "objrefs" begin
+            ch = get_objref(c, "child")
+            @test RR.rrtype(ch) == "$NS.Child"
+            @test get_property(ch, "label") == "only"
+            @test call_function(ch, "twice", Int32(21)) == 42
+            for i in 0:2
+                it = get_objref(c, "items"; index = i)
+                @test get_property(it, "label") == "item $i"
+                @test call_function(it, "twice", Int32(10)) == 20 + i
+            end
+            @test get_property(get_objref(c, "named"; index = "a"), "label") == "alpha"
+            @test_throws RRError get_objref(c, "items"; index = 7)
+            @test_throws RRError get_objref(c, "missing")
+            # replacing a child serves the new one
+            set_objref(root, "items", ChildImpl("new 1", x -> x); index = 1)
+            @test get_property(get_objref(c, "items"; index = 1), "label") == "new 1"
+            set_objref(root, "items", nothing; index = 2)
+            # The client drops its cached stub when the service's release notice arrives (async).
+            @test wait_until(() -> try
+                get_objref(c, "items"; index = 2); false
+            catch e
+                e isa RRError
+            end)
+        end
+
+        @testset "events" begin
+            got = Channel{Any}(8)
+            add_event_listener((n, v) -> put!(got, (n, v)), c, "changed")
+            call_function(c, "fire", "x", 4.25)        # the service sends the event
+            @test take!(got) == ("x", 4.25)
+            send_event(root, "changed", "direct", -1.0)
+            @test take!(got) == ("direct", -1.0)
+        end
+
+        @testset "callbacks" begin
+            set_callback(x -> 3x, c, "scale")
+            @test call_function(c, "ask_scale", 2.0) == 6.0
+            notes = Channel{String}(4)
+            set_callback(m -> (put!(notes, m); nothing), c, "notify")
+            call_function(c, "ask_notify", "hello")
+            @test take!(notes) == "hello"
+            # an error in the client's callback reaches the service, then this caller
+            set_callback(x -> error("no scaling today"), c, "scale")
+            err = try
+                call_function(c, "ask_scale", 1.0); nothing
+            catch e
+                e
+            end
+            @test err isa RRError && occursin("no scaling today", err.message)
+            # outside a request there is no endpoint to call back
+            @test_throws ArgumentError call_callback(root, "scale", 1.0)
+        end
+
+        @testset "wires" begin
+            w = connect_wire(c, "state")
+            @test wait_until(() -> try_in_value(w) !== nothing)
+            v, ts = try_in_value(w)
+            @test v == [1.0, 2.0]
+            @test ts isa TimeSpec
+            seen = Channel{Any}(32)
+            add_value_listener((v, ts) -> put!(seen, v), w)
+            set_out_value(state, [3.0])
+            @test wait_until(() -> in_value(w) == [3.0])
+            @test take!(seen) == [3.0]
+            @test_throws RRError set_out_value(w, [1.0])  # readonly wire: the client cannot send
+            @test peek_in_value(c, "state")[1] == [3.0]
+            close(w)
+
+            wc = connect_wire(c, "command")
+            set_out_value(wc, RRStructure("$NS.Sample"; t = 1.0, data = Int32[1, 2]))
+            got = take!(got_command)
+            @test got.t == 1.0 && got.data == Int32[1, 2]
+            @test in_value(command).t == 1.0
+            @test out_value(wc).data == Int32[1, 2]
+            close(wc)
+            poke_out_value(c, "command", RRStructure("$NS.Sample"; t = 9.0, data = Int32[]))
+            @test take!(got_command).t == 9.0
+            @test_throws RRError WireBroadcaster(root, "command")  # already a receiver
+
+            # a wire of an objref child
+            child = get_objref(c, "child")
+            ccounter = WireBroadcaster(svc.root.children[("child", "")], "counter")
+            set_out_value(ccounter, Int32(7))
+            wcc = connect_wire(child, "counter")
+            @test wait_until(() -> try_in_value(wcc) !== nothing)
+            @test in_value(wcc) == 7
+            close(wcc)
+        end
+
+        @testset "pipes" begin
+            p = connect_pipe(c, "samples")
+            @test endpoint_index(p) >= 0
+            replies = Channel{Any}(64)
+            add_packet_listener(p) do ep
+                while (r = try_receive_packet(ep)) !== nothing
+                    put!(replies, something(r))
+                end
+            end
+            for i in 1:20
+                @test send_packet(p, RRStructure("$NS.Sample"; t = Float64(i), data = Int32[i])) >= 1
+            end
+            got = [take!(replies) for _ in 1:20]
+            @test [g.t for g in got] == Float64.(2:21)
+            @test [g.data for g in got] == [Int32[2i] for i in 1:20]
+
+            r = connect_pipe(c, "reports")
+            @test wait_until(() -> send_packet(reports, [0.0]) == 1)   # the endpoint is connected
+            @test wait_until(() -> available(r) >= 1)
+            while available(r) > 0
+                @test receive_packet(r) == [0.0]
+            end
+            @test try_receive_packet(r) === nothing
+            @test_throws RRError receive_packet(r)
+            @test_throws RRError send_packet(r, [1.0])   # readonly pipe
+            close(r)
+            close(p)
+        end
+
+        @testset "concurrent calls with callbacks" begin
+            set_callback(x -> x + 0.5, c, "scale")
+            results = Vector{Float64}(undef, 50)
+            @sync for i in 1:50
+                @async results[i] = call_function(c, "ask_scale", Float64(i))
+            end
+            @test results == [i + 0.5 for i in 1:50]
+        end
+    end
+    disconnect(c)
+    close(svc)
+finally
+    RR.shutdown(cnode)
+    RR.shutdown(node)
+end

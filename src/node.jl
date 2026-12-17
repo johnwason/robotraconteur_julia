@@ -60,3 +60,9 @@ function shutdown(n::Node)
     n.shut = true
     check(@ccall gc_safe = true librrjl.rrjl_node_shutdown(n.ptr::Ptr{Cvoid})::Int32)
 end
+
+"""Set the node's log level: "DEBUG", "TRACE", "INFO", "WARNING", "ERROR", "FATAL" or "DISABLE"."""
+function set_log_level(n::Node, level::AbstractString)
+    s = String(level)
+    check(@ccall librrjl.rrjl_node_set_log_level(alive(n)::Ptr{Cvoid}, s::Cstring, sizeof(s)::Csize_t)::Int32)
+end

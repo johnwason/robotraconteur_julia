@@ -5,18 +5,22 @@ mutable struct Client
     node::Node
     listener_id::Int64
     listeners::Dict{String,Vector{Any}}
-    types::TypeContext      # the service types this client pulled
+    callbacks::Dict{String,Any}
+    types::TypeContext      # the service types this client pulled (shared by its objrefs)
     objtype::EntryDef
+    root::Union{Nothing,Client}   # nothing for a service root; else the root an objref came from
 end
 
-function Client(p::Ptr{Cvoid}, node::Node)
-    ctx = TypeContext(_ -> "")
-    c = Client(p, node, 0, Dict{String,Vector{Any}}(), ctx, EntryDef(:object, ""))
+function Client(p::Ptr{Cvoid}, node::Node, root::Union{Nothing,Client} = nothing)
+    ctx = root === nothing ? TypeContext(_ -> "") : root.types
+    c = Client(p, node, 0, Dict{String,Vector{Any}}(), Dict{String,Any}(), ctx, EntryDef(:object, ""), root)
     finalizer(c) do x
         x.ptr == C_NULL || @ccall librrjl.rrjl_client_free(x.ptr::Ptr{Cvoid})::Cvoid
     end
-    c.types = TypeContext(name -> out_string((o, l) -> @ccall librrjl.rrjl_client_service_def(
-        live(c)::Ptr{Cvoid}, name::Ptr{UInt8}, sizeof(name)::Csize_t, o::Ptr{Ptr{UInt8}}, l::Ptr{Csize_t})::Int32))
+    if root === nothing
+        c.types = TypeContext(name -> out_string((o, l) -> @ccall librrjl.rrjl_client_service_def(
+            live(c)::Ptr{Cvoid}, name::Ptr{UInt8}, sizeof(name)::Csize_t, o::Ptr{Ptr{UInt8}}, l::Ptr{Csize_t})::Int32))
+    end
     tn = out_string((o, l) -> @ccall librrjl.rrjl_client_type(p::Ptr{Cvoid}, o::Ptr{Ptr{UInt8}}, l::Ptr{Csize_t})::Int32)
     c.objtype = resolve(c.types, tn)
     c
@@ -66,11 +70,13 @@ function connect_service(node::Node, url::AbstractString)
     Client(res.client, node)
 end
 
-"""Disconnect a service root."""
+"""Disconnect a service root (an objref client is only released)."""
 function disconnect(c::Client)
     c.ptr == C_NULL && return
-    run_op(c.node) do id
-        @ccall librrjl.rrjl_client_disconnect_async(live(c)::Ptr{Cvoid}, id::Int64)::Int32
+    if c.root === nothing
+        run_op(c.node) do id
+            @ccall librrjl.rrjl_client_disconnect_async(live(c)::Ptr{Cvoid}, id::Int64)::Int32
+        end
     end
     if c.listener_id != 0
         @lock c.node.d.lock delete!(c.node.d.listeners, c.listener_id)
@@ -117,18 +123,71 @@ function call_function(c::Client, name::AbstractString, args...)
     unpack(isempty(res.elems) ? nothing : res.elems[1], rt, c.types)
 end
 
+"""
+    get_objref(c, name; index=nothing) -> Client
+
+The object behind objref `name` (with `index`, for an indexed objref).
+"""
+function get_objref(c::Client, name::AbstractString; index = nothing)
+    n = String(name)
+    member(c, n, :objref)
+    ix = index === nothing ? "" : string(index)
+    res = run_op(c.node) do id
+        @ccall librrjl.rrjl_client_get_objref_async(live(c)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t,
+                                                    ix::Cstring, sizeof(ix)::Csize_t, id::Int64)::Int32
+    end
+    res.client == C_NULL && throw(RRError("RobotRaconteur.ObjectNotFound", "no object returned"))
+    Client(res.client, c.node, c.root === nothing ? c : c.root)
+end
+
+# Route this client's events and callbacks to the dispatcher (once).
+function enable_listener(c::Client)
+    c.listener_id != 0 && return
+    d = c.node.d
+    id = new_id(d)
+    @lock d.lock d.listeners[id] = c
+    check(@ccall librrjl.rrjl_client_enable_events(live(c)::Ptr{Cvoid}, d.q::Ptr{Cvoid}, id::Int64)::Int32)
+    c.listener_id = id
+    return
+end
+
 """Call `f(args...)` for each event `name`. Listeners run in their own tasks, off the core's threads."""
 function add_event_listener(f, c::Client, name::AbstractString)
-    d = c.node.d
     member(c, String(name), :event)
-    if c.listener_id == 0
-        id = new_id(d)
-        @lock d.lock d.listeners[id] = c
-        check(@ccall librrjl.rrjl_client_enable_events(live(c)::Ptr{Cvoid}, d.q::Ptr{Cvoid}, id::Int64)::Int32)
-        c.listener_id = id
-    end
+    enable_listener(c)
     push!(get!(() -> Any[], c.listeners, String(name)), f)
     return f
+end
+
+"""
+    set_callback(f, c, name)
+
+Answer callback `name` from the service with `f(args...)`. It runs in its own task; the service
+waits for it, bounded by the node's request timeout.
+"""
+function set_callback(f, c::Client, name::AbstractString)
+    n = String(name)
+    member(c, n, :callback)
+    c.callbacks[n] = f
+    enable_listener(c)
+    return f
+end
+
+# A callback request from the service (see handle_event). Always answers and frees req.
+function handle_request(c::Client, req::Ptr{Cvoid}, name::String, args::Vector{Any})
+    try
+        f = get(c.callbacks, name, nothing)
+        f === nothing && throw(RRError("RobotRaconteur.InvalidOperation", "callback '$name' is not set"))
+        m = member(c, name, :callback)
+        jargs = Any[unpack(args[i], m.params[i], c.types) for i in eachindex(args)]
+        r = f(jargs...)
+        reply(req, m.type.datatype == DT_VOID ? nothing : pack_value(r, m.type, c.types))
+    catch e
+        reply_error(req, e)
+    finally
+        @ccall librrjl.rrjl_request_free(req::Ptr{Cvoid})::Cvoid
+    end
+    return
 end
 
 function dispatch_client_event(c::Client, name::String, elems::Vector{Any})
