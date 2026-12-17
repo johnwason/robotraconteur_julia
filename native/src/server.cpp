@@ -233,7 +233,18 @@ class HostSkel : public ServiceSkel
                 ev->elems.push_back(m->FindElement(p->Name));
             }
         RR_SHARED_PTR<HostSkel> self = RR_DYNAMIC_POINTER_CAST<HostSkel>(shared_from_this());
-        ev->request = std::make_shared<ServerRequest>(kind, self, m, ServerEndpoint::GetCurrentEndpoint());
+        std::shared_ptr<ServerRequest> req =
+            std::make_shared<ServerRequest>(kind, self, m, ServerEndpoint::GetCurrentEndpoint());
+        try
+        {
+            if (RR_SHARED_PTR<AuthenticatedUser> u = ServerEndpoint::GetCurrentAuthenticatedUser())
+                req->username = u->GetUsername();
+        }
+        catch (std::exception&)
+        {
+            // not authenticated
+        }
+        ev->request = req;
         // If the queue refuses the event, destroying it answers the request with an error.
         q->post(std::move(ev));
         return RR_INTRUSIVE_PTR<MessageEntry>(); // null: answered later (async)
@@ -532,6 +543,12 @@ rrjl_request* rrjl_event_take_request(rrjl_event* ev)
 
 int32_t rrjl_request_kind(const rrjl_request* r) { return r->r->kind; }
 uint32_t rrjl_request_endpoint(const rrjl_request* r) { return r->r->endpoint; }
+
+void rrjl_request_username(const rrjl_request* r, const char** name, size_t* name_len)
+{
+    *name = r->r->username.data();
+    *name_len = r->r->username.size();
+}
 
 int32_t rrjl_request_reply(rrjl_request* r, const rrjl_elem* value)
 {

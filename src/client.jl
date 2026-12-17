@@ -59,12 +59,21 @@ function run_op(start::Function, node::Node)
     await_op(ch)
 end
 
-"""Connect to a service by URL, e.g. `rr+tcp://localhost:22222?service=name`."""
-function connect_service(node::Node, url::AbstractString)
-    u = String(url)
+"""
+    connect_service(node, url; username="", credentials=nothing)
+
+Connect to a service by URL, e.g. `rr+tcp://localhost:22222?service=name`. `credentials` is a
+Dict of String to values (for the core's password authenticator: `Dict("password" => "...")`).
+"""
+function connect_service(node::Node, url::AbstractString; username::AbstractString = "", credentials = nothing)
+    u = String(url); un = String(username)
+    cred = credentials === nothing ? nothing :
+           pack_value(Dict{String,Any}(String(k) => v for (k, v) in credentials), parse_type("varvalue{string}"),
+                      node.types)
     res = run_op(node) do id
-        @ccall librrjl.rrjl_connect_async(alive(node)::Ptr{Cvoid}, node.d.q::Ptr{Cvoid}, u::Cstring,
-                                          sizeof(u)::Csize_t, id::Int64)::Int32
+        GC.@preserve cred @ccall librrjl.rrjl_connect_async(
+            alive(node)::Ptr{Cvoid}, node.d.q::Ptr{Cvoid}, u::Cstring, sizeof(u)::Csize_t, un::Cstring,
+            sizeof(un)::Csize_t, (cred === nothing ? C_NULL : cred.ptr)::Ptr{Cvoid}, id::Int64)::Int32
     end
     res.client == C_NULL && throw(RRError("RobotRaconteur.ConnectionError", "no client returned"))
     Client(res.client, node)

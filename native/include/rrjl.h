@@ -47,6 +47,8 @@ typedef struct rrjl_pipe_endpoint rrjl_pipe_endpoint;
 typedef struct rrjl_memory rrjl_memory;
 typedef struct rrjl_generator rrjl_generator;
 typedef struct rrjl_json rrjl_json;
+typedef struct rrjl_timer rrjl_timer;
+typedef struct rrjl_security rrjl_security;
 
 /* The type of a value, from the service definition (TypeDefinition). The
  * numeric codes are the core's DataTypes, DataTypes_ArrayTypes and
@@ -101,7 +103,9 @@ enum
     RRJL_STREAM_WIRE_CLOSED = 2,
     RRJL_STREAM_PIPE_PACKET = 3, /* packets are waiting (coalesced: receive until none) */
     RRJL_STREAM_PIPE_CLOSED = 4,
-    RRJL_STREAM_GENERATOR_RELEASED = 5
+    RRJL_STREAM_GENERATOR_RELEASED = 5,
+    RRJL_STREAM_TIMER = 6,           /* a timer tick (coalesced) */
+    RRJL_STREAM_LOG = 100            /* 100 + level: a log record, member = the formatted record */
 };
 
 RRJL_API int32_t rrjl_event_kind(const rrjl_event* ev);
@@ -199,7 +203,9 @@ RRJL_API void rrjl_node_free(rrjl_node* n);
 /* ---- Clients ----------------------------------------------------------------- */
 
 /* Connect to url. Completion: RRJL_EV_OP with id op_id, and the client from rrjl_event_take_client. */
-RRJL_API int32_t rrjl_connect_async(rrjl_node* n, rrjl_queue* q, const char* url, size_t url_len, int64_t op_id);
+RRJL_API int32_t rrjl_connect_async(rrjl_node* n, rrjl_queue* q, const char* url, size_t url_len,
+                                    const char* username, size_t username_len, const rrjl_elem* credentials,
+                                    int64_t op_id);
 /* Disconnect a service root. Completion: RRJL_EV_OP with id op_id. */
 RRJL_API int32_t rrjl_client_disconnect_async(rrjl_client* c, int64_t op_id);
 RRJL_API void rrjl_client_free(rrjl_client* c);
@@ -346,12 +352,35 @@ RRJL_API int32_t rrjl_memory_write_async(rrjl_memory* m, rrjl_queue* q, const ui
 RRJL_API int32_t rrjl_request_kind(const rrjl_request* r);
 /* The client endpoint of a service request (for rrjl_object_callback_call_async); 0 for a callback. */
 RRJL_API uint32_t rrjl_request_endpoint(const rrjl_request* r);
+/* The authenticated user of a service request, or empty. */
+RRJL_API void rrjl_request_username(const rrjl_request* r, const char** name, size_t* name_len);
 /* Answer the request (once). value may be NULL for a set or a void function. */
 RRJL_API int32_t rrjl_request_reply(rrjl_request* r, const rrjl_elem* value);
 RRJL_API int32_t rrjl_request_reply_error(rrjl_request* r, const char* name, size_t name_len, const char* msg,
                                           size_t msg_len);
 /* An unanswered request is answered with an error when freed. */
 RRJL_API void rrjl_request_free(rrjl_request* r);
+
+/* ---- Node services ----------------------------------------------------------------- */
+
+/* A timer posting RRJL_STREAM_TIMER events with id to q (coalesced). Call rrjl_timer_start. */
+RRJL_API rrjl_timer* rrjl_timer_new(rrjl_node* n, rrjl_queue* q, int64_t period_ns, int32_t oneshot, int64_t id);
+RRJL_API int32_t rrjl_timer_start(rrjl_timer* t);
+RRJL_API int32_t rrjl_timer_stop(rrjl_timer* t);
+RRJL_API int32_t rrjl_timer_running(rrjl_timer* t);
+/* Stops the timer. */
+RRJL_API void rrjl_timer_free(rrjl_timer* t);
+/* Post the node's log records to q as RRJL_STREAM_LOG events with id (q NULL: the default, stderr). */
+RRJL_API int32_t rrjl_node_set_log_handler(rrjl_node* n, rrjl_queue* q, int64_t id);
+RRJL_API int32_t rrjl_node_time(rrjl_node* n, int64_t* sec, int32_t* nsec);
+/* A security policy: a password file (the core's PasswordFileUserAuthenticator format) and policies. */
+RRJL_API rrjl_security* rrjl_security_new(const char* passwords, size_t passwords_len, const char* const* keys,
+                                          const size_t* key_lens, const char* const* values,
+                                          const size_t* value_lens, int32_t n);
+RRJL_API void rrjl_security_free(rrjl_security* s);
+/* As rrjl_node_register_service_object, with a security policy (NULL: none). */
+RRJL_API rrjl_service* rrjl_node_register_service_secure(rrjl_node* n, const char* name, size_t name_len,
+                                                         rrjl_object* o, rrjl_security* s);
 
 /* ---- JSON codec (the core's JsonCodec over packed values) ------------------------------- */
 

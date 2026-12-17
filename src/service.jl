@@ -71,15 +71,46 @@ function smember(o::ServiceObject, name::String, kind::Symbol)
     m
 end
 
-"""Serve `impl` (or a ServiceObject) as service `name`, with root object type `objtype`."""
-function register_service(node::Node, name::AbstractString, objtype::AbstractString, impl)
-    register_service(node, name, ServiceObject(node, objtype, impl))
+"""
+    SecurityPolicy(passwords; policies=Dict("requirevaliduser" => "true"))
+
+Authentication for a service: `passwords` is the text of a password file in the core's
+`PasswordFileUserAuthenticator` format (`user md5hash role,role` per line).
+"""
+mutable struct SecurityPolicy
+    ptr::Ptr{Cvoid}
+    function SecurityPolicy(passwords::AbstractString;
+                            policies = Dict("requirevaliduser" => "true", "allowobjectlock" => "true"))
+        pw = String(passwords)
+        ks = String[String(k) for k in keys(policies)]
+        vs = String[String(policies[k]) for k in keys(policies)]
+        kp = Ptr{UInt8}[pointer(k) for k in ks]; kl = Csize_t[sizeof(k) for k in ks]
+        vp = Ptr{UInt8}[pointer(v) for v in vs]; vl = Csize_t[sizeof(v) for v in vs]
+        p = GC.@preserve ks vs kp vp @ccall librrjl.rrjl_security_new(
+            pw::Cstring, sizeof(pw)::Csize_t, kp::Ptr{Ptr{UInt8}}, kl::Ptr{Csize_t}, vp::Ptr{Ptr{UInt8}},
+            vl::Ptr{Csize_t}, Int32(length(ks))::Int32)::Ptr{Cvoid}
+        s = new(checkptr(p))
+        finalizer(x -> @ccall(librrjl.rrjl_security_free(x.ptr::Ptr{Cvoid})::Cvoid), s)
+    end
 end
 
-function register_service(node::Node, name::AbstractString, root::ServiceObject)
+"""
+    register_service(node, name, objtype, impl; security=nothing)
+    register_service(node, name, root::ServiceObject; security=nothing)
+
+Serve `impl` (or a ServiceObject) as service `name`, with root object type `objtype`.
+`security` is a `SecurityPolicy`.
+"""
+function register_service(node::Node, name::AbstractString, objtype::AbstractString, impl; security = nothing)
+    register_service(node, name, ServiceObject(node, objtype, impl); security = security)
+end
+
+function register_service(node::Node, name::AbstractString, root::ServiceObject;
+                          security::Union{Nothing,SecurityPolicy} = nothing)
     n = String(name)
-    p = @ccall librrjl.rrjl_node_register_service_object(alive(node)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t,
-                                                         live(root)::Ptr{Cvoid})::Ptr{Cvoid}
+    sp = security === nothing ? C_NULL : security.ptr
+    p = GC.@preserve security @ccall librrjl.rrjl_node_register_service_secure(
+        alive(node)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t, live(root)::Ptr{Cvoid}, sp::Ptr{Cvoid})::Ptr{Cvoid}
     p == C_NULL && throw(last_error())
     s = Service(p, node, n, root)
     finalizer(s) do x
@@ -164,6 +195,9 @@ Pass it to `call_callback` to call back the client that made the request.
 """
 current_endpoint() = get(task_local_storage(), :rrjl_endpoint, UInt32(0))::UInt32
 
+"""The authenticated user of the request being handled by the current task, or `""`."""
+current_user() = get(task_local_storage(), :rrjl_user, "")::String
+
 """
     call_callback(obj, name, args...; endpoint=current_endpoint())
 
@@ -203,6 +237,8 @@ function handle_request(o::ServiceObject, req::Ptr{Cvoid}, member::String, args:
     try
         kind = @ccall librrjl.rrjl_request_kind(req::Ptr{Cvoid})::Int32
         task_local_storage(:rrjl_endpoint, @ccall librrjl.rrjl_request_endpoint(req::Ptr{Cvoid})::UInt32)
+        task_local_storage(:rrjl_user, out_string((o, l) -> (@ccall librrjl.rrjl_request_username(
+            req::Ptr{Cvoid}, o::Ptr{Ptr{UInt8}}, l::Ptr{Csize_t})::Cvoid; 0)))
         sym = Symbol(member)
         m = o.objtype.members[member]
         ctx = o.node.types

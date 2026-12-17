@@ -42,6 +42,8 @@ class Request
     int32_t kind = 0;
     // The client endpoint that sent a service request (0 for a callback).
     uint32_t endpoint = 0;
+    // The authenticated user of a service request, or empty.
+    std::string username;
     // False if already answered.
     virtual bool answer(const RR_INTRUSIVE_PTR<RR::MessageElement>& value,
                         const RR_SHARED_PTR<RR::RobotRaconteurException>& err) = 0;

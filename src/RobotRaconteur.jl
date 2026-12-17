@@ -23,7 +23,10 @@ export RRError, Node, Client, Service, connect_service, disconnect, get_property
        # generators
        RRGenerator, StopIteration, call_generator, next_value, try_next, abort,
        # JSON
-       JsonCodec, encode_value, decode_value, encode_document, decode_document, add_service_definition
+       JsonCodec, encode_value, decode_value, encode_document, decode_document, add_service_definition,
+       # node services and security
+       RRTimer, create_timer, start_timer, stop_timer, set_log_level, set_log_handler, node_time,
+       SecurityPolicy, current_user
 
 # The native library. RRJL_LIB overrides the development build's location.
 const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))
@@ -64,5 +67,6 @@ include("streams.jl")
 include("memory.jl")
 include("generators.jl")
 include("json.jl")
+include("nodeext.jl")
 
 end

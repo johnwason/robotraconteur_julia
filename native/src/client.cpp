@@ -445,13 +445,17 @@ void rrjl_node_free(rrjl_node* n) { delete n; }
 
 // ---- clients
 
-int32_t rrjl_connect_async(rrjl_node* n, rrjl_queue* qh, const char* url, size_t url_len, int64_t op_id)
+int32_t rrjl_connect_async(rrjl_node* n, rrjl_queue* qh, const char* url, size_t url_len, const char* username,
+                           size_t username_len, const rrjl_elem* credentials, int64_t op_id)
 {
     RRJL_TRY
     {
         QueueWeak q = qh->q;
+        RR_INTRUSIVE_PTR<RRMap<std::string, RRValue> > cred;
+        if (credentials && credentials->e)
+            cred = n->node->UnpackMapType<std::string, RRValue>(credentials->e->CastDataToNestedList());
         n->node->AsyncConnectService(
-            boost::string_ref(url, url_len), "", RR_INTRUSIVE_PTR<RRMap<std::string, RRValue> >(), NULL, "",
+            boost::string_ref(url, url_len), boost::string_ref(username, username_len), cred, NULL, "",
             [q, op_id](const RR_SHARED_PTR<RRObject>& obj, const RRErr& err) {
                 std::unique_ptr<Event> ev(new Event());
                 ev->client_queue = q;
