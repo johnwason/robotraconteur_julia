@@ -41,6 +41,9 @@ typedef struct rrjl_elem rrjl_elem;
 typedef struct rrjl_request rrjl_request;
 typedef struct rrjl_service rrjl_service;
 typedef struct rrjl_test_burst rrjl_test_burst;
+typedef struct rrjl_object rrjl_object;
+typedef struct rrjl_wire_connection rrjl_wire_connection;
+typedef struct rrjl_pipe_endpoint rrjl_pipe_endpoint;
 
 /* The type of a value, from the service definition (TypeDefinition). The
  * numeric codes are the core's DataTypes, DataTypes_ArrayTypes and
@@ -83,7 +86,18 @@ enum
     RRJL_EV_TEST = 1,    /* test hook: id = (thread << 40) | sequence */
     RRJL_EV_OP = 2,      /* an async operation finished: id = the op id given when it started */
     RRJL_EV_EVENT = 3,   /* a service event on a client: id = the listener id, member = event name */
-    RRJL_EV_REQUEST = 4  /* a request to a host service: id = the service id, member = member name */
+    RRJL_EV_REQUEST = 4, /* a request to a host service (id = the service id) or a callback to a client (id = the
+                            listener id); member = member name */
+    RRJL_EV_STREAM = 6   /* a wire or pipe notification: id = the listener id, value = an RRJL_STREAM_* code,
+                            member = the member name for a service object's wire or pipe, else empty */
+};
+
+enum
+{
+    RRJL_STREAM_WIRE_VALUE = 1,  /* a new wire value (coalesced: read the latest) */
+    RRJL_STREAM_WIRE_CLOSED = 2,
+    RRJL_STREAM_PIPE_PACKET = 3, /* packets are waiting (coalesced: receive until none) */
+    RRJL_STREAM_PIPE_CLOSED = 4
 };
 
 RRJL_API int32_t rrjl_event_kind(const rrjl_event* ev);
@@ -100,6 +114,13 @@ RRJL_API rrjl_elem* rrjl_event_elem(const rrjl_event* ev, int32_t i);
 RRJL_API rrjl_client* rrjl_event_take_client(rrjl_event* ev);
 /* The request of an RRJL_EV_REQUEST (ownership passes to the caller), or NULL. */
 RRJL_API rrjl_request* rrjl_event_take_request(rrjl_event* ev);
+/* Another handle an op produced (a wire connection or pipe endpoint, as the op documents); ownership passes
+ * to the caller. NULL if none. */
+RRJL_API void* rrjl_event_take_handle(rrjl_event* ev);
+/* An integer result (a pipe packet number, a stream code). */
+RRJL_API int64_t rrjl_event_value(const rrjl_event* ev);
+/* The timestamp of a wire value. */
+RRJL_API void rrjl_event_timespec(const rrjl_event* ev, int64_t* sec, int32_t* nsec);
 RRJL_API void rrjl_event_free(rrjl_event* ev);
 
 /* ---- Values (MessageElement) -------------------------------------------------- */
@@ -161,6 +182,8 @@ RRJL_API int32_t rrjl_node_service_def_text(rrjl_node* n, const char* name, size
 RRJL_API rrjl_node* rrjl_node_new(const char* name, size_t name_len);
 RRJL_API int32_t rrjl_node_set_request_timeout(rrjl_node* n, uint32_t ms);
 /* Listen on TCP port (on localhost only if localhost_only). */
+/* level: DEBUG, TRACE, INFO, WARNING, ERROR, FATAL or DISABLE. Messages go to stderr. */
+RRJL_API int32_t rrjl_node_set_log_level(rrjl_node* n, const char* level, size_t level_len);
 RRJL_API int32_t rrjl_node_start_tcp_server(rrjl_node* n, int32_t port, int32_t localhost_only);
 /* Accept intra-process connections (rr+intra) from other nodes in this process. */
 RRJL_API int32_t rrjl_node_start_intra_server(rrjl_node* n);
@@ -195,8 +218,46 @@ RRJL_API int32_t rrjl_client_set_property_async(rrjl_client* c, const char* name
 /* args are in parameter order. Completion: RRJL_EV_OP with elem 0 = the return value (absent for void). */
 RRJL_API int32_t rrjl_client_call_function_async(rrjl_client* c, const char* name, size_t name_len,
                                                  const rrjl_elem* const* args, int32_t nargs, int64_t op_id);
-/* Post this client's events to q as RRJL_EV_EVENT with id listener_id; args in parameter order. */
+/* Post this client's events to q as RRJL_EV_EVENT with id listener_id; args in parameter order. Callbacks
+ * the service calls are posted as RRJL_EV_REQUEST (kind 4) with the same id; the service waits for the
+ * answer, bounded by the node's request timeout. */
 RRJL_API int32_t rrjl_client_enable_events(rrjl_client* c, rrjl_queue* q, int64_t listener_id);
+/* Get objref name (index empty for none). Completion: RRJL_EV_OP, with the client from rrjl_event_take_client. */
+RRJL_API int32_t rrjl_client_get_objref_async(rrjl_client* c, const char* name, size_t name_len, const char* index,
+                                              size_t index_len, int64_t op_id);
+
+/* ---- Client wires and pipes ----------------------------------------------------- */
+
+/* Completion: RRJL_EV_OP with an rrjl_wire_connection* from rrjl_event_take_handle. */
+RRJL_API int32_t rrjl_wire_connect_async(rrjl_client* c, const char* name, size_t name_len, int64_t op_id);
+/* out_value 0 peeks the in value, 1 the out value. Completion: RRJL_EV_OP with elem 0 and the timespec. */
+RRJL_API int32_t rrjl_wire_peek_async(rrjl_client* c, const char* name, size_t name_len, int32_t out_value,
+                                      int64_t op_id);
+RRJL_API int32_t rrjl_wire_poke_async(rrjl_client* c, const char* name, size_t name_len, const rrjl_elem* value,
+                                      int64_t op_id);
+/* *out is NULL if no value is valid. */
+RRJL_API int32_t rrjl_wireconn_in_value(rrjl_wire_connection* c, rrjl_elem** out, int64_t* sec, int32_t* nsec);
+RRJL_API int32_t rrjl_wireconn_out_value(rrjl_wire_connection* c, rrjl_elem** out, int64_t* sec, int32_t* nsec);
+RRJL_API int32_t rrjl_wireconn_set_out_value(rrjl_wire_connection* c, const rrjl_elem* value);
+/* ms < 0: values never expire. */
+RRJL_API int32_t rrjl_wireconn_set_lifespan(rrjl_wire_connection* c, int32_t out_value, int32_t ms);
+/* Post RRJL_EV_STREAM events with id to q. */
+RRJL_API int32_t rrjl_wireconn_set_listener(rrjl_wire_connection* c, rrjl_queue* q, int64_t id);
+RRJL_API int32_t rrjl_wireconn_close_async(rrjl_wire_connection* c, rrjl_queue* q, int64_t op_id);
+RRJL_API void rrjl_wireconn_free(rrjl_wire_connection* c);
+
+/* index -1: any free index. Completion: RRJL_EV_OP with an rrjl_pipe_endpoint* from rrjl_event_take_handle. */
+RRJL_API int32_t rrjl_pipe_connect_async(rrjl_client* c, const char* name, size_t name_len, int32_t index,
+                                         int64_t op_id);
+/* Completion: RRJL_EV_OP with the packet number as rrjl_event_value. */
+RRJL_API int32_t rrjl_pipeep_send_async(rrjl_pipe_endpoint* p, rrjl_queue* q, const rrjl_elem* value, int64_t op_id);
+/* *out is NULL if no packet is waiting. */
+RRJL_API int32_t rrjl_pipeep_receive(rrjl_pipe_endpoint* p, rrjl_elem** out);
+RRJL_API int32_t rrjl_pipeep_available(rrjl_pipe_endpoint* p, int64_t* n);
+RRJL_API int32_t rrjl_pipeep_index(rrjl_pipe_endpoint* p);
+RRJL_API int32_t rrjl_pipeep_set_listener(rrjl_pipe_endpoint* p, rrjl_queue* q, int64_t id);
+RRJL_API int32_t rrjl_pipeep_close_async(rrjl_pipe_endpoint* p, rrjl_queue* q, int64_t op_id);
+RRJL_API void rrjl_pipeep_free(rrjl_pipe_endpoint* p);
 
 /* ---- Services ---------------------------------------------------------------- */
 
@@ -207,12 +268,43 @@ RRJL_API rrjl_service* rrjl_node_register_service(rrjl_node* n, rrjl_queue* q, c
 RRJL_API int32_t rrjl_service_close(rrjl_service* s);
 RRJL_API void rrjl_service_free(rrjl_service* s);
 
-/* Request kinds: 1 property get, 2 property set, 3 function call. Arguments are the event's elems:
- * the value for a set, the parameters in order for a function. */
+/* A host object of type objtype (qualified). Its requests are posted to q with id. */
+RRJL_API rrjl_object* rrjl_object_new(rrjl_node* n, rrjl_queue* q, const char* objtype, size_t objtype_len,
+                                      int64_t id);
+/* The handle only; the object lives while a service or a parent holds it. */
+RRJL_API void rrjl_object_free(rrjl_object* o);
+/* Serve child as objref name[index] of parent (index empty for none); child NULL removes it. */
+RRJL_API int32_t rrjl_object_set_child(rrjl_object* parent, const char* name, size_t name_len, const char* index,
+                                       size_t index_len, rrjl_object* child);
+RRJL_API rrjl_service* rrjl_node_register_service_object(rrjl_node* n, const char* name, size_t name_len,
+                                                         rrjl_object* o);
+/* Send event name to every client of the object; args in parameter order. */
+RRJL_API int32_t rrjl_object_send_event(rrjl_object* o, const char* name, size_t name_len, rrjl_elem* const* args,
+                                        int32_t nargs);
+/* Call callback name on the client at endpoint. Completion on q: RRJL_EV_OP with elem 0 = the return value. */
+RRJL_API int32_t rrjl_object_callback_call_async(rrjl_object* o, rrjl_queue* q, uint32_t endpoint, const char* name,
+                                                 size_t name_len, rrjl_elem* const* args, int32_t nargs,
+                                                 int64_t op_id);
+/* Wire mode: 1 broadcaster (rrjl_object_wire_set_out_value), 2 unicast receiver (rrjl_object_wire_in_value,
+ * with RRJL_EV_STREAM events). Set once, before or after the object is served. */
+RRJL_API int32_t rrjl_object_wire_mode(rrjl_object* o, const char* name, size_t name_len, int32_t mode);
+RRJL_API int32_t rrjl_object_wire_set_out_value(rrjl_object* o, const char* name, size_t name_len,
+                                                const rrjl_elem* value);
+RRJL_API int32_t rrjl_object_wire_in_value(rrjl_object* o, const char* name, size_t name_len, rrjl_elem** out,
+                                           int64_t* sec, int32_t* nsec);
+RRJL_API int32_t rrjl_object_wire_set_lifespan(rrjl_object* o, const char* name, size_t name_len, int32_t ms);
+/* Send value to every connected endpoint of pipe name; *sent = the number of endpoints. */
+RRJL_API int32_t rrjl_object_pipe_send(rrjl_object* o, const char* name, size_t name_len, const rrjl_elem* value,
+                                       int32_t* sent);
+/* A packet from any endpoint, or *out NULL. Packets are announced by RRJL_EV_STREAM events. */
+RRJL_API int32_t rrjl_object_pipe_receive(rrjl_object* o, const char* name, size_t name_len, rrjl_elem** out);
+RRJL_API int32_t rrjl_object_pipe_available(rrjl_object* o, const char* name, size_t name_len, int64_t* n);
+
+/* Request kinds: 1 property get, 2 property set, 3 function call, 4 client callback. Arguments are the
+ * event's elems: the value for a set, the parameters in order for a function or callback. */
 RRJL_API int32_t rrjl_request_kind(const rrjl_request* r);
-RRJL_API int32_t rrjl_request_nparams(const rrjl_request* r, int32_t* n);
-/* which = -1: the property type or the function's return type; which = i >= 0: parameter i. */
-RRJL_API int32_t rrjl_request_type(const rrjl_request* r, int32_t which, rrjl_typeinfo* out);
+/* The client endpoint of a service request (for rrjl_object_callback_call_async); 0 for a callback. */
+RRJL_API uint32_t rrjl_request_endpoint(const rrjl_request* r);
 /* Answer the request (once). value may be NULL for a set or a void function. */
 RRJL_API int32_t rrjl_request_reply(rrjl_request* r, const rrjl_elem* value);
 RRJL_API int32_t rrjl_request_reply_error(rrjl_request* r, const char* name, size_t name_len, const char* msg,

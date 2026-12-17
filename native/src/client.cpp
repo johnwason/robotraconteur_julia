@@ -5,6 +5,8 @@
 // completion is posted to a queue (CLAUDE.md D2, D3).
 #include "internal.hpp"
 
+#include <boost/thread/condition_variable.hpp>
+
 using namespace RobotRaconteur;
 
 namespace rrjl
@@ -12,16 +14,6 @@ namespace rrjl
 namespace
 {
 [[noreturn]] void not_used() { throw ServiceException("not used by the Julia binding (dynamic types)"); }
-
-// A copy of src named name. The caller's element is shared and must not be renamed.
-Elem named_copy(const std::string& name, const Elem& src)
-{
-    Elem e = CreateMessageElement(name, src->GetData());
-    e->ElementTypeName = src->ElementTypeName;
-    e->MetaData = src->MetaData;
-    e->ElementNumber = src->ElementNumber;
-    return e;
-}
 
 int32_t member_kind(const RR_SHARED_PTR<MemberDefinition>& m)
 {
@@ -246,6 +238,107 @@ void DynamicStub::DispatchEvent(const RR_INTRUSIVE_PTR<MessageEntry>& m)
     q->post(std::move(ev));
 }
 
+// A callback the service calls on this client. The core wants the reply from CallbackCall
+// on its pool thread, so that thread waits, bounded by the request timeout (CLAUDE.md D5).
+class CallbackRequest : public Request
+{
+  public:
+    CallbackRequest() { kind = 4; }
+    ~CallbackRequest() override
+    {
+        answer(Elem(), RR_MAKE_SHARED<OperationAbortedException>("the callback was dropped before the host answered"));
+    }
+
+    bool answer(const Elem& value, const RRErr& err) override
+    {
+        boost::mutex::scoped_lock lock(m_);
+        if (done_)
+            return false;
+        done_ = true;
+        value_ = value;
+        err_ = err;
+        cv_.notify_all();
+        return true;
+    }
+
+    // False on timeout.
+    bool wait(uint32_t ms, Elem& value, RRErr& err)
+    {
+        boost::mutex::scoped_lock lock(m_);
+        boost::posix_time::ptime deadline =
+            boost::posix_time::microsec_clock::universal_time() + boost::posix_time::milliseconds(ms);
+        while (!done_)
+            if (!cv_.timed_wait(lock, deadline))
+                break;
+        if (!done_)
+        {
+            done_ = true; // a late answer is refused
+            return false;
+        }
+        value = value_;
+        err = err_;
+        return true;
+    }
+
+  private:
+    boost::mutex m_;
+    boost::condition_variable cv_;
+    bool done_ = false;
+    Elem value_;
+    RRErr err_;
+};
+
+RR_INTRUSIVE_PTR<MessageEntry> DynamicStub::CallbackCall(const RR_INTRUSIVE_PTR<MessageEntry>& m)
+{
+    std::string name = m->MemberName.str().to_string();
+    RR_SHARED_PTR<CallbackDefinition> def = RR_DYNAMIC_POINTER_CAST<CallbackDefinition>(find_member(objtype, name));
+    if (!def)
+        throw MemberNotFoundException("'" + name + "' is not a callback");
+    QueuePtr q;
+    int64_t id;
+    {
+        boost::mutex::scoped_lock lock(m_);
+        q = events_queue_.lock();
+        id = listener_id_;
+    }
+    if (!q)
+        throw InvalidOperationException("callback '" + name + "' is not set");
+    std::shared_ptr<CallbackRequest> req = std::make_shared<CallbackRequest>();
+    {
+        std::unique_ptr<Event> ev(new Event());
+        ev->kind = RRJL_EV_REQUEST;
+        ev->id = id;
+        ev->member = name;
+        for (const RR_SHARED_PTR<TypeDefinition>& p : def->Parameters)
+        {
+            Elem e;
+            m->TryFindElement(p->Name, e);
+            ev->elems.push_back(e);
+        }
+        ev->request = req;
+        if (!q->post(std::move(ev)))
+            throw InvalidOperationException("the client's queue is closed");
+    }
+    Elem value;
+    RRErr err;
+    if (!req->wait(RRGetNode()->GetRequestTimeout(), value, err))
+        throw RequestTimeoutException("callback '" + name + "' timed out in the host");
+    if (err)
+        throw *err;
+    RR_INTRUSIVE_PTR<MessageEntry> ret = CreateMessageEntry(MessageEntryType_CallbackCallRet, name);
+    ret->ServicePath = m->ServicePath;
+    ret->RequestID = m->RequestID;
+    if (def->ReturnType->Type != DataTypes_void_t)
+    {
+        if (!value)
+            throw InvalidOperationException("callback '" + name + "' returned no value");
+        ret->AddElement(named_copy("return", value));
+    }
+    else
+        ret->AddElement("return", ScalarToRRArray<int32_t>(0));
+    return ret;
+}
+
 } // namespace rrjl
 
 using namespace rrjl;
@@ -284,6 +377,16 @@ int32_t rrjl_node_set_request_timeout(rrjl_node* n, uint32_t ms)
     RRJL_TRY
     {
         n->node->SetRequestTimeout(ms);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_node_set_log_level(rrjl_node* n, const char* level, size_t level_len)
+{
+    RRJL_TRY
+    {
+        n->node->SetLogLevelFromString(boost::string_ref(level, level_len));
         return 0;
     }
     RRJL_CATCH(-1)
@@ -479,6 +582,37 @@ int32_t rrjl_client_call_function_async(rrjl_client* c, const char* name, size_t
             req->AddElement(named_copy(f->Parameters[i]->Name, args[i]->e));
         bool is_void = f->ReturnType->Type == DataTypes_void_t;
         request_async(s, c->queue, req, is_void ? nullptr : "return", op_id);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_get_objref_async(rrjl_client* c, const char* name, size_t name_len, const char* index,
+                                     size_t index_len, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<DynamicStub> s = live_stub(c);
+        std::string n = str(name, name_len);
+        if (!RR_DYNAMIC_POINTER_CAST<ObjRefDefinition>(find_member(s->objtype, n)))
+            throw MemberNotFoundException("'" + n + "' is not an objref");
+        QueueWeak q = c->queue;
+        auto h = [q, op_id](const RR_SHARED_PTR<RRObject>& obj, const RRErr& err) {
+            std::unique_ptr<Event> ev(new Event());
+            ev->client_queue = q;
+            RRErr e = err;
+            if (!e)
+            {
+                ev->client = RR_DYNAMIC_POINTER_CAST<DynamicStub>(obj);
+                if (!ev->client)
+                    e = RR_MAKE_SHARED<ServiceException>("the objref is not a dynamic stub");
+            }
+            post_op(q, op_id, std::move(ev), e);
+        };
+        if (index_len == 0)
+            s->AsyncFindObjRef(n, h, timeout_of(s));
+        else
+            s->AsyncFindObjRef(n, str(index, index_len), h, timeout_of(s));
         return 0;
     }
     RRJL_CATCH(-1)

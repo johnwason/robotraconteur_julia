@@ -70,6 +70,9 @@ std::unique_ptr<Event> DispatchQueue::pop()
         return nullptr;
     std::unique_ptr<Event> ev = std::move(events_.front());
     events_.pop_front();
+    lock.unlock();
+    if (ev->on_pop)
+        ev->on_pop();
     return ev;
 }
 
@@ -249,6 +252,21 @@ rrjl_client* rrjl_event_take_client(rrjl_event* ev)
 }
 
 void rrjl_event_free(rrjl_event* ev) { delete ev; }
+
+void* rrjl_event_take_handle(rrjl_event* ev)
+{
+    void* h = ev->ev->handle;
+    ev->ev->handle = nullptr;
+    return h;
+}
+
+int64_t rrjl_event_value(const rrjl_event* ev) { return ev->ev->value; }
+
+void rrjl_event_timespec(const rrjl_event* ev, int64_t* sec, int32_t* nsec)
+{
+    *sec = ev->ev->ts_sec;
+    *nsec = ev->ev->ts_nsec;
+}
 
 // ---- values
 

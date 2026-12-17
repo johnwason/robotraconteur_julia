@@ -1,0 +1,107 @@
+// Copyright 2026 the robotraconteur_julia authors. SPDX-License-Identifier: Apache-2.0
+//
+// Wires, pipes, memories and generators. Values travel as raw MessageElements (the core's
+// wire and pipe templates with T = MessageElement), and the host packs and unpacks them.
+#pragma once
+
+#include "internal.hpp"
+
+#include <atomic>
+
+namespace rrjl
+{
+
+// At most one queued notification per source: set when posted, cleared when the host pops it.
+struct Coalescer
+{
+    std::atomic<bool> pending{false};
+};
+
+// Notification codes (rrjl_event_value of an RRJL_EV_STREAM event).
+enum StreamCode
+{
+    STREAM_WIRE_VALUE = 1,
+    STREAM_WIRE_CLOSED = 2,
+    STREAM_PIPE_PACKET = 3,
+    STREAM_PIPE_CLOSED = 4
+};
+
+// Post an RRJL_EV_STREAM event (coalesced if c is set). Never throws.
+void post_stream(const QueueWeak& q, const std::shared_ptr<Coalescer>& c, int64_t id, const std::string& member,
+                 int64_t code);
+
+// A wire of a host object: a broadcaster (the latest value goes to every client) or a
+// unicast receiver (the latest value a client sent). The wire server exists once a skel serves
+// the object, so a value set before then is kept and sent on attach.
+struct WireMember
+{
+    WireMember(const std::string& n, const QueueWeak& q, int64_t id) : name(n), queue(q), service_id(id) {}
+    void use(int32_t mode); // 1 broadcaster, 2 receiver
+    void attach(const RR_SHARED_PTR<RR::WireServer<Elem> >& server);
+    void set_out_value(const Elem& v);
+    bool try_in_value(Elem& v, RR::TimeSpec& ts);
+    void set_lifespan(int32_t ms);
+    void shutdown();
+
+    std::string name;
+    QueueWeak queue;
+    int64_t service_id;
+
+  private:
+    void attach_now();
+    boost::mutex m_;
+    int32_t mode_ = 0;
+    bool attached_ = false;
+    RR_SHARED_PTR<RR::WireServer<Elem> > server_;
+    RR_SHARED_PTR<RR::WireBroadcaster<Elem> > bcast_;
+    RR_SHARED_PTR<RR::WireUnicastReceiver<Elem> > recv_;
+    Elem pending_;
+    int32_t lifespan_ = -1;
+    std::shared_ptr<Coalescer> notify_ = std::make_shared<Coalescer>();
+};
+
+// A pipe of a host object: the connected endpoints. send() goes to all of them; received
+// packets stay in each endpoint until the host takes them.
+struct PipeMember : public std::enable_shared_from_this<PipeMember>
+{
+    PipeMember(const std::string& n, const QueueWeak& q, int64_t id) : name(n), queue(q), service_id(id) {}
+    void attach(const RR_SHARED_PTR<RR::PipeServer<Elem> >& server);
+    int32_t send(const Elem& v);
+    Elem receive();
+    int64_t available();
+    void shutdown();
+
+    std::string name;
+    QueueWeak queue;
+    int64_t service_id;
+
+  private:
+    void connected(const RR_SHARED_PTR<RR::PipeEndpoint<Elem> >& ep);
+    std::vector<RR_SHARED_PTR<RR::PipeEndpoint<Elem> > > live();
+    boost::mutex m_;
+    RR_SHARED_PTR<RR::PipeServer<Elem> > server_;
+    std::vector<RR_WEAK_PTR<RR::PipeEndpoint<Elem> > > endpoints_;
+    std::shared_ptr<Coalescer> notify_ = std::make_shared<Coalescer>();
+};
+
+// Memories (memory.cpp): answer a client's memory request from the object's native buffer.
+RR_INTRUSIVE_PTR<RR::MessageEntry> serve_memory(const RR_SHARED_PTR<HostServiceObject>& obj,
+                                                const RR_SHARED_PTR<RR::ServiceSkel>& skel,
+                                                const RR_INTRUSIVE_PTR<RR::MessageEntry>& m,
+                                                const RR_SHARED_PTR<RR::Endpoint>& e);
+
+// Generators (server.cpp): register a generator server for the skel that received request r.
+int32_t request_add_generator(
+    const std::shared_ptr<Request>& r,
+    const std::function<RR_SHARED_PTR<RR::GeneratorServerBase>(int32_t, const RR_SHARED_PTR<RR::ServiceSkel>&)>& make);
+
+} // namespace rrjl
+
+struct rrjl_wire_connection
+{
+    RR_SHARED_PTR<RobotRaconteur::WireConnection<rrjl::Elem> > c;
+};
+struct rrjl_pipe_endpoint
+{
+    RR_SHARED_PTR<RobotRaconteur::PipeEndpoint<rrjl::Elem> > ep;
+};
