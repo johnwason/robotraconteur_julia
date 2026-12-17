@@ -19,6 +19,13 @@ end
 
 pod PSample
     field double x
+    field int32[3-] tag
+end
+
+namedarray Vec3
+    field double x
+    field double y
+    field double z
 end
 
 object Root
@@ -46,7 +53,10 @@ object Root
     memory int16[*] grid
     memory cdouble[] cbuf [readonly]
     memory bool[] flags
-    memory PSample[] notsupported
+    memory PSample[] pods
+    memory PSample[*] podgrid
+    memory Vec3[] vecs
+    memory Vec3[*] vecgrid
 end
 
 object Child
@@ -262,7 +272,6 @@ try
             sgrid = set_memory(root, "grid", reshape(Int16.(1:24), 4, 6))
             set_memory(root, "cbuf", ComplexF64[1 + 2im, 3 - 4im])
             set_memory(root, "flags", [true, false, true])
-            @test_throws RRError set_memory(root, "notsupported", [1.0])
             @test_throws ArgumentError set_memory(root, "buf", zeros(2, 2))
 
             buf = get_memory(c, "buf")
@@ -293,7 +302,42 @@ try
             @test fl[1:3] == [true, false, true]
             fl[2] = true
             @test fl[1:3] == [true, true, true]
-            @test_throws RRError get_memory(c, "notsupported")
+
+            # pod and namedarray memories (no generated types: values stay packed natively)
+            ps(i) = RRPod("$NS.PSample"; x = Float64(i), tag = Int32[i, -i][1:(i % 3)])
+            spods = set_memory(root, "pods", [ps(i) for i in 1:10])
+            pods = get_memory(c, "pods")
+            @test eltype(pods) == Any && length(pods) == 10
+            @test read_memory(pods, 3, 2) == [ps(3), ps(4)]
+            write_memory(pods, 9, [ps(90), ps(100)])
+            @test spods[9:10] == [ps(90), ps(100)]
+            @test pods[1] == ps(1)
+            set_memory(root, "podgrid", [ps(i + 10j) for i in 1:3, j in 1:4])
+            pg = get_memory(c, "podgrid")
+            @test size(pg) == (3, 4)
+            @test read_memory(pg, (2, 3), (2, 2)) == [ps(i + 10j) for i in 2:3, j in 3:4]
+            write_memory(pg, (1, 1), [ps(-1) ps(-2)])
+            @test pg[1:1, 1:2] == [ps(-1) ps(-2)]
+            v3(i) = (v = RRNamedArray("$NS.Vec3", Float64[i, 2i, 3i]); v)
+            svecs = set_memory(root, "vecs", [v3(i) for i in 1:8])
+            vecs = get_memory(c, "vecs")
+            @test length(vecs) == 8
+            r = read_memory(vecs, 2, 3)
+            @test r == [v3(2), v3(3), v3(4)] && r[2].y == 6.0
+            write_memory(vecs, 8, [v3(80)])
+            @test svecs[8] == v3(80)
+            set_memory(root, "vecgrid", [v3(i + 10j) for i in 1:2, j in 1:3])
+            vg = get_memory(c, "vecgrid")
+            @test read_memory(vg, (1, 2), (2, 2)) == [v3(i + 10j) for i in 1:2, j in 2:3]
+            # large enough for the core to split the transfers into chunks
+            n = 60_000
+            set_memory(root, "pods", [ps(i) for i in 1:n])
+            @test length(pods) == n
+            @test read_memory(pods, 1, n) == [ps(i) for i in 1:n]
+            write_memory(pods, 1, [ps(-i) for i in 1:n])
+            @test read_memory(pods, n - 1, 2) == [ps(1 - n), ps(-n)]
+            set_memory(root, "vecs", [v3(i) for i in 1:n])
+            @test read_memory(vecs, 1, n) == [v3(i) for i in 1:n]
 
             big = set_memory(root, "buf", rand(1_000_000))   # replaces the served buffer
             @test length(buf) == 1_000_000

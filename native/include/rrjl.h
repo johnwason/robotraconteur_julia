@@ -122,6 +122,8 @@ RRJL_API int64_t rrjl_event_id(const rrjl_event* ev);
 RRJL_API int32_t rrjl_event_status(const rrjl_event* ev);
 RRJL_API void rrjl_event_error(const rrjl_event* ev, const char** name, size_t* name_len, const char** msg,
                                size_t* msg_len);
+/* The error's sub name (may be empty) and its parameter: a new varvalue element, or NULL. */
+RRJL_API rrjl_elem* rrjl_event_error_detail(const rrjl_event* ev, const char** sub, size_t* sub_len);
 RRJL_API void rrjl_event_member(const rrjl_event* ev, const char** name, size_t* name_len);
 RRJL_API int32_t rrjl_event_elem_count(const rrjl_event* ev);
 /* A new handle to value i (an op result, an event argument, a request argument), or NULL if it is absent. */
@@ -377,6 +379,11 @@ RRJL_API void rrjl_request_username(const rrjl_request* r, const char** name, si
 RRJL_API int32_t rrjl_request_reply(rrjl_request* r, const rrjl_elem* value);
 RRJL_API int32_t rrjl_request_reply_error(rrjl_request* r, const char* name, size_t name_len, const char* msg,
                                           size_t msg_len);
+/* With a sub name (may be empty) and a parameter (a varvalue element, or NULL). Names the core knows
+ * (e.g. RobotRaconteur.InvalidOperation) are sent as their error codes. */
+RRJL_API int32_t rrjl_request_reply_error_detail(rrjl_request* r, const char* name, size_t name_len, const char* msg,
+                                                 size_t msg_len, const char* sub, size_t sub_len,
+                                                 const rrjl_elem* param);
 /* An unanswered request is answered with an error when freed. */
 RRJL_API void rrjl_request_free(rrjl_request* r);
 

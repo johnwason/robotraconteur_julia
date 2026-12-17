@@ -216,6 +216,17 @@ void rrjl_event_error(const rrjl_event* ev, const char** name, size_t* name_len,
     *msg_len = ev->ev->err_msg.size();
 }
 
+rrjl_elem* rrjl_event_error_detail(const rrjl_event* ev, const char** sub, size_t* sub_len)
+{
+    *sub = ev->ev->err_sub.data();
+    *sub_len = ev->ev->err_sub.size();
+    if (!ev->ev->err_param)
+        return nullptr;
+    rrjl_elem* e = new rrjl_elem();
+    e->e = ev->ev->err_param;
+    return e;
+}
+
 void rrjl_event_member(const rrjl_event* ev, const char** name, size_t* name_len)
 {
     *name = ev->ev->member.data();

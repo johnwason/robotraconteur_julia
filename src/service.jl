@@ -221,8 +221,11 @@ end
 
 function reply_error(req::Ptr{Cvoid}, e)
     name, msg = e isa RRError ? (e.name, e.message) : ("RobotRaconteur.ServiceError", sprint(showerror, e))
-    @ccall librrjl.rrjl_request_reply_error(req::Ptr{Cvoid}, name::Cstring, sizeof(name)::Csize_t,
-                                            msg::Cstring, sizeof(msg)::Csize_t)::Int32
+    sub = e isa RRError ? e.sub_name : ""
+    param = e isa RRError && e.param !== nothing ? pack_error_param(e.param) : nothing
+    GC.@preserve param @ccall librrjl.rrjl_request_reply_error_detail(
+        req::Ptr{Cvoid}, name::Cstring, sizeof(name)::Csize_t, msg::Cstring, sizeof(msg)::Csize_t, sub::Cstring,
+        sizeof(sub)::Csize_t, (param === nothing ? C_NULL : param.ptr)::Ptr{Cvoid})::Int32
 end
 
 function reply(req::Ptr{Cvoid}, value::Union{Nothing,Elem})

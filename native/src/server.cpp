@@ -387,6 +387,25 @@ RR_INTRUSIVE_PTR<MessageEntry> host_entry(MessageEntryType t, const std::string&
 }
 } // namespace
 
+namespace
+{
+#define RRJL_ERR_BY_NAME_M1(exp_cpp_type, exp_code, exp_type_str)                                                      \
+    if (name == exp_type_str)                                                                                          \
+        return RR_MAKE_SHARED<exp_cpp_type>(msg, sub, param);
+#define RRJL_ERR_BY_NAME_M2(exp_cpp_type, exp_code)
+
+// An error from the host: names the core knows (RobotRaconteur.InvalidOperation, ...) become their
+// typed exceptions, so a client sees the right error code; others are remote errors.
+RRErr make_error(const std::string& name, const std::string& msg, const std::string& sub, const Elem& param_elem)
+{
+    RR_INTRUSIVE_PTR<RRValue> param;
+    if (param_elem)
+        param = RobotRaconteur::detail::packing::UnpackVarType(param_elem, NULL);
+    RR_EXCEPTION_TYPES_INIT(RRJL_ERR_BY_NAME_M1, RRJL_ERR_BY_NAME_M2)
+    return RR_MAKE_SHARED<RobotRaconteurException>(MessageErrorType_RemoteError, name, msg, sub, param);
+}
+} // namespace
+
 extern "C" {
 
 rrjl_object* rrjl_object_new(rrjl_node* n, rrjl_queue* q, const char* objtype, size_t objtype_len, int64_t id)
@@ -563,18 +582,16 @@ int32_t rrjl_request_reply(rrjl_request* r, const rrjl_elem* value)
 
 int32_t rrjl_request_reply_error(rrjl_request* r, const char* name, size_t name_len, const char* msg, size_t msg_len)
 {
+    return rrjl_request_reply_error_detail(r, name, name_len, msg, msg_len, nullptr, 0, nullptr);
+}
+
+int32_t rrjl_request_reply_error_detail(rrjl_request* r, const char* name, size_t name_len, const char* msg,
+                                        size_t msg_len, const char* sub, size_t sub_len, const rrjl_elem* param)
+{
     RRJL_TRY
     {
-        std::string n(name, name_len), mg(msg, msg_len);
-        RRErr err;
-        // Names the core gives meaning to become their typed exceptions (error codes).
-        if (n == "RobotRaconteur.StopIteration")
-            err = RR_MAKE_SHARED<StopIterationException>(mg);
-        else if (n == "RobotRaconteur.OperationAborted")
-            err = RR_MAKE_SHARED<OperationAbortedException>(mg);
-        else
-            err.reset(new RobotRaconteurException(MessageErrorType_RemoteError, n, mg, std::string(),
-                                                  RR_INTRUSIVE_PTR<RRValue>()));
+        RRErr err = make_error(std::string(name, name_len), std::string(msg, msg_len),
+                               sub ? std::string(sub, sub_len) : std::string(), param ? param->e : Elem());
         if (!r->r->answer(Elem(), err))
             throw InvalidOperationException("the request was already answered");
         return 0;

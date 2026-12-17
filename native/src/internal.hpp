@@ -57,6 +57,8 @@ struct Event
     int64_t id = 0;
     int32_t status = 0;
     std::string err_name, err_msg;
+    std::string err_sub; // the error's sub name, if any
+    Elem err_param;      // the error's parameter as a varvalue element, if any
     std::string member;
     std::vector<Elem> elems;
     RR_SHARED_PTR<DynamicStub> client; // a connect or objref result
@@ -90,6 +92,18 @@ struct Event
         status = -1;
         err_name = e.Error;
         err_msg = e.Message;
+        err_sub = e.ErrorSubName;
+        if (e.ErrorParam)
+        {
+            try
+            {
+                // a plain varvalue (numbers, strings, maps and lists of them) packs without a node
+                err_param = RR::CreateMessageElement(
+                    "errorparam", RR::detail::packing::PackVarType(e.ErrorParam, NULL));
+            }
+            catch (...)
+            {}
+        }
     }
 };
 

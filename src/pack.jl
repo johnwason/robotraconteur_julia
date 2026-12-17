@@ -728,3 +728,23 @@ function unpack_varvalue(e::Elem, h::ElemHeader, ctx)
     end
     throw(datatype_error("invalid varvalue data type $(datatype_name(dt))"))
 end
+
+# Error parameters are plain varvalues (no named types), packed and unpacked without a node.
+const PLAIN_TYPES = TypeContext(name -> throw(RRError("RobotRaconteur.ServiceNotFound",
+                                                       "error parameters cannot use named types ($name)")))
+const VARVALUE_TYPE = Ref{Any}(nothing)
+function varvalue_type()
+    t = VARVALUE_TYPE[]
+    t === nothing || return t
+    VARVALUE_TYPE[] = parse_type("varvalue")
+end
+
+function error_param(p::Ptr{Cvoid})
+    e = Elem(p)
+    try
+        unpack(e, varvalue_type(), PLAIN_TYPES)
+    catch
+        nothing
+    end
+end
+pack_error_param(v) = pack_value(v, varvalue_type(), PLAIN_TYPES)

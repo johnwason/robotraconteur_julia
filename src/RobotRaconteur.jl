@@ -38,11 +38,21 @@ export RRError, Node, Client, Service, connect_service, disconnect, get_property
 # The native library. RRJL_LIB overrides the development build's location.
 const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))
 
-"""An error from Robot Raconteur: the RR error name (e.g. `RobotRaconteur.ServiceError`) and message."""
+"""
+    RRError(name, message; sub_name="", param=nothing)
+
+An error from Robot Raconteur: the RR error name (e.g. `RobotRaconteur.ServiceError`), its
+message, and optionally a sub name and a parameter (a varvalue: numbers, strings, and maps or
+lists of them). A service handler throws one to send that error to the client.
+"""
 struct RRError <: Exception
     name::String
     message::String
+    sub_name::String
+    param::Any
 end
+RRError(name::AbstractString, message::AbstractString; sub_name::AbstractString = "", param = nothing) =
+    RRError(String(name), String(message), String(sub_name), param)
 Base.showerror(io::IO, e::RRError) = print(io, "RRError(", e.name, "): ", e.message)
 
 function last_error()

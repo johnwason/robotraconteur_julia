@@ -133,7 +133,10 @@ function event_error(ev::Ptr{Cvoid})
     msg = Ref{Ptr{UInt8}}(); mlen = Ref{Csize_t}()
     @ccall librrjl.rrjl_event_error(ev::Ptr{Cvoid}, name::Ptr{Ptr{UInt8}}, nlen::Ptr{Csize_t},
                                     msg::Ptr{Ptr{UInt8}}, mlen::Ptr{Csize_t})::Cvoid
-    RRError(unsafe_string(name[], nlen[]), unsafe_string(msg[], mlen[]))
+    sub = Ref{Ptr{UInt8}}(); slen = Ref{Csize_t}()
+    pe = @ccall librrjl.rrjl_event_error_detail(ev::Ptr{Cvoid}, sub::Ptr{Ptr{UInt8}}, slen::Ptr{Csize_t})::Ptr{Cvoid}
+    RRError(unsafe_string(name[], nlen[]), unsafe_string(msg[], mlen[]); sub_name = unsafe_string(sub[], slen[]),
+            param = pe == C_NULL ? nothing : error_param(pe))
 end
 
 function event_member(ev::Ptr{Cvoid})
