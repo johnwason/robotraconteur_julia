@@ -141,6 +141,7 @@ mutable struct ServiceGenerator
     rtype::Union{Nothing,TypeDef}
     ptype::Union{Nothing,TypeDef}
     lock::ReentrantLock   # one Next at a time, in order
+    ended::Symbol         # :no, or :closed / :aborted after a Close / Abort request
 end
 
 # Answer generator function request req with value v (an iterable or a function).
@@ -148,7 +149,7 @@ function reply_generator(o::ServiceObject, req::Ptr{Cvoid}, m::MemberDef, v)
     rtype, ptype, _ = generator_types(m)
     d = o.node.d
     id = new_id(d)
-    g = ServiceGenerator(o, id, v, nothing, false, rtype, ptype, ReentrantLock())
+    g = ServiceGenerator(o, id, v, nothing, false, rtype, ptype, ReentrantLock(), :no)
     @lock d.lock d.listeners[id] = g
     st = @ccall librrjl.rrjl_request_reply_generator(req::Ptr{Cvoid}, d.q::Ptr{Cvoid}, id::Int64)::Int32
     if st != 0
@@ -166,6 +167,8 @@ function handle_stream(g::ServiceGenerator, ::String, code::Int64)
 end
 
 function next_of(g::ServiceGenerator, args)
+    g.ended === :aborted && throw(RRError("RobotRaconteur.OperationAborted", "generator aborted"))
+    g.ended === :closed && throw(StopIteration())
     ctx = g.obj.node.types
     if g.ptype !== nothing || g.impl isa Function
         p = g.ptype === nothing ? () : (unpack(args[1], g.ptype, ctx),)
@@ -187,7 +190,13 @@ function handle_request(g::ServiceGenerator, req::Ptr{Cvoid}, ::String, args::Ve
                 v = next_of(g, args)
                 reply(req, g.rtype === nothing ? nothing : pack_value(v, g.rtype, g.obj.node.types))
             else
-                applicable(close, g.impl) && !(g.impl isa AbstractArray) && close(g.impl)
+                # An impl may define RobotRaconteur.abort; otherwise an abort closes it too.
+                if kind == REQ_ABORT && applicable(abort, g.impl)
+                    abort(g.impl)
+                elseif applicable(close, g.impl) && !(g.impl isa AbstractArray)
+                    close(g.impl)
+                end
+                g.ended = kind == REQ_ABORT ? :aborted : :closed
                 reply(req, nothing)
             end
         end

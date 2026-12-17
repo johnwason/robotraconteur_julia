@@ -707,6 +707,10 @@ int32_t rrjl_wireconn_set_listener(rrjl_wire_connection* c, rrjl_queue* qh, int6
             });
         conn->SetWireConnectionClosedCallback(
             [q, id](const RR_SHARED_PTR<WireConnection<Elem> >&) { post_stream(q, nullptr, id, "", STREAM_WIRE_CLOSED); });
+        // A value that arrived before the listener (a service connection's first value comes
+        // before the host sees the connection) would otherwise never be notified.
+        if (conn->GetInValueValid())
+            post_stream(q, co, id, "", STREAM_WIRE_VALUE);
         return 0;
     }
     RRJL_CATCH(-1)
@@ -807,6 +811,9 @@ int32_t rrjl_pipeep_set_listener(rrjl_pipe_endpoint* p, rrjl_queue* qh, int64_t 
         ep->PacketAckReceivedEvent.connect([q, id](const RR_SHARED_PTR<PipeEndpoint<Elem> >&, uint32_t packetnum) {
             post_stream(q, nullptr, id, std::to_string(packetnum), STREAM_PIPE_ACK);
         });
+        // Packets that arrived before the listener (as for wires above).
+        if (ep->Available() > 0)
+            post_stream(q, co, id, "", STREAM_PIPE_PACKET);
         return 0;
     }
     RRJL_CATCH(-1)

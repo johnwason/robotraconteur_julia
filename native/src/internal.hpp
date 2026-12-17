@@ -15,6 +15,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -296,6 +297,23 @@ class HostServiceObject : public RR::RRObject
     std::map<std::string, std::shared_ptr<struct WireMember> > wires_;
     std::map<std::string, std::shared_ptr<struct PipeMember> > pipes_;
     std::map<std::string, std::shared_ptr<struct MemoryAccess> > memories_;
+};
+
+// A host object clients may monitor-lock. The core finds the interface with a dynamic_cast, so
+// lockability is a class. The lock is native, held between a client's MonitorEnter and
+// MonitorExit (the core calls both from its own monitor thread).
+class HostMonitorObject : public HostServiceObject, public RR::IRobotRaconteurMonitorObject
+{
+  public:
+    using HostServiceObject::HostServiceObject;
+    void RobotRaconteurMonitorEnter() RR_OVERRIDE { RobotRaconteurMonitorEnter(-1); }
+    void RobotRaconteurMonitorEnter(int32_t timeout) RR_OVERRIDE;
+    void RobotRaconteurMonitorExit() RR_OVERRIDE;
+
+  private:
+    boost::mutex monitor_m_;
+    boost::condition_variable monitor_cv_;
+    bool monitor_held_ = false;
 };
 
 RR_SHARED_PTR<RR::ServiceSkel> create_host_skel(boost::string_ref path, const RR_SHARED_PTR<RR::RRObject>& obj,

@@ -59,7 +59,27 @@ class HostSkel : public ServiceSkel
         // themselves), so a broadcaster could never attach.
         InitWireServers(o);
         InitPipeServers(o);
+        // Members marked [nolock] (every request) or [nolockread] (property reads and memory
+        // reads) skip the object lock, as the SWIG WrappedServiceSkel does.
+        BOOST_FOREACH (const RR_SHARED_PTR<MemberDefinition>& e, obj->type->Members)
+        {
+            MemberDefinition_NoLock nl = e->NoLock();
+            if (nl == MemberDefinition_NoLock_all)
+                nolocks_[e->Name] = std::set<MessageEntryType>();
+            else if (nl == MemberDefinition_NoLock_read && RR_DYNAMIC_POINTER_CAST<PropertyDefinition>(e))
+                nolocks_[e->Name] = std::set<MessageEntryType>{MessageEntryType_PropertyGetReq};
+            else if (nl == MemberDefinition_NoLock_read && RR_DYNAMIC_POINTER_CAST<MemoryDefinition>(e))
+                nolocks_[e->Name] =
+                    std::set<MessageEntryType>{MessageEntryType_MemoryGetParam, MessageEntryType_MemoryRead};
+        }
         obj->add_skel(RR_DYNAMIC_POINTER_CAST<HostSkel>(shared_from_this()));
+    }
+
+    bool IsRequestNoLock(const RR_INTRUSIVE_PTR<MessageEntry>& m) RR_OVERRIDE
+    {
+        std::map<std::string, std::set<MessageEntryType> >::const_iterator e =
+            nolocks_.find(m->MemberName.str().to_string());
+        return e != nolocks_.end() && (e->second.empty() || e->second.count(m->EntryType) != 0);
     }
 
     RR_INTRUSIVE_PTR<MessageEntry> CallGetProperty(const RR_INTRUSIVE_PTR<MessageEntry>& m) RR_OVERRIDE
@@ -183,6 +203,7 @@ class HostSkel : public ServiceSkel
     }
 
   private:
+    std::map<std::string, std::set<MessageEntryType> > nolocks_;
     template <typename M>
     typename M::mapped_type find(M& map, const RR_INTRUSIVE_PTR<MessageEntry>& m, const char* what)
     {
@@ -283,6 +304,34 @@ namespace
 {
 std::string child_key(const std::string& name, const std::string& index) { return name + '\0' + index; }
 } // namespace
+
+void HostMonitorObject::RobotRaconteurMonitorEnter(int32_t timeout)
+{
+    boost::mutex::scoped_lock lock(monitor_m_);
+    if (timeout < 0)
+    {
+        while (monitor_held_)
+            monitor_cv_.wait(lock);
+    }
+    else
+    {
+        boost::system_time deadline = boost::get_system_time() + boost::posix_time::milliseconds(timeout);
+        while (monitor_held_)
+            if (!monitor_cv_.timed_wait(lock, deadline))
+                if (monitor_held_)
+                    throw RequestTimeoutException("Monitor lock timed out");
+    }
+    monitor_held_ = true;
+}
+
+void HostMonitorObject::RobotRaconteurMonitorExit()
+{
+    {
+        boost::mutex::scoped_lock lock(monitor_m_);
+        monitor_held_ = false;
+    }
+    monitor_cv_.notify_one();
+}
 
 void HostServiceObject::set_child(const std::string& name, const std::string& index,
                                   const RR_SHARED_PTR<HostServiceObject>& c)
@@ -408,14 +457,18 @@ RRErr make_error(const std::string& name, const std::string& msg, const std::str
 
 extern "C" {
 
-rrjl_object* rrjl_object_new(rrjl_node* n, rrjl_queue* q, const char* objtype, size_t objtype_len, int64_t id)
+rrjl_object* rrjl_object_new(rrjl_node* n, rrjl_queue* q, const char* objtype, size_t objtype_len, int64_t id,
+                             int32_t flags)
 {
     RRJL_TRY
     {
-        rrjl_object* o = new rrjl_object();
-        o->obj = RR_MAKE_SHARED<HostServiceObject>(find_object_type(n->node, std::string(objtype, objtype_len)), q->q,
-                                                   id);
-        return o;
+        RR_SHARED_PTR<ServiceEntryDefinition> t = find_object_type(n->node, std::string(objtype, objtype_len));
+        std::unique_ptr<rrjl_object> o(new rrjl_object());
+        if (flags & RRJL_OBJECT_MONITOR_LOCKABLE)
+            o->obj = RR_MAKE_SHARED<HostMonitorObject>(t, q->q, id);
+        else
+            o->obj = RR_MAKE_SHARED<HostServiceObject>(t, q->q, id);
+        return o.release();
     }
     RRJL_CATCH(nullptr)
 }
@@ -474,7 +527,7 @@ rrjl_service* rrjl_node_register_service_object(rrjl_node* n, const char* name, 
 rrjl_service* rrjl_node_register_service(rrjl_node* n, rrjl_queue* q, const char* name, size_t name_len,
                                          const char* objtype, size_t objtype_len, int64_t service_id)
 {
-    rrjl_object* o = rrjl_object_new(n, q, objtype, objtype_len, service_id);
+    rrjl_object* o = rrjl_object_new(n, q, objtype, objtype_len, service_id, 0);
     if (!o)
         return nullptr;
     rrjl_service* s = rrjl_node_register_service_object(n, name, name_len, o);
@@ -494,6 +547,58 @@ int32_t rrjl_service_close(rrjl_service* s)
 }
 
 void rrjl_service_free(rrjl_service* s) { delete s; }
+
+namespace
+{
+RR_SHARED_PTR<ServerContext> service_context(rrjl_service* s)
+{
+    RR_SHARED_PTR<RobotRaconteurNode> node = s->node.lock();
+    if (!node)
+        throw InvalidOperationException("the node is shut down");
+    return node->GetService(s->name);
+}
+} // namespace
+
+int32_t rrjl_service_set_attributes(rrjl_service* s, const rrjl_elem* attrs)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<ServerContext> ctx = service_context(s);
+        std::map<std::string, RR_INTRUSIVE_PTR<RRValue> > m;
+        if (attrs)
+        {
+            RR_INTRUSIVE_PTR<RRMap<std::string, RRValue> > v =
+                RobotRaconteur::detail::packing::UnpackMapType<std::string, RRValue>(attrs->e->CastDataToNestedList(), NULL);
+            if (v)
+                m = v->GetStorageContainer();
+        }
+        ctx->SetAttributes(m);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_service_request_object_lock(rrjl_service* s, const char* path, size_t path_len, const char* user,
+                                         size_t user_len)
+{
+    RRJL_TRY
+    {
+        service_context(s)->RequestObjectLock(std::string(path, path_len), std::string(user, user_len));
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_service_release_object_lock(rrjl_service* s, const char* path, size_t path_len, const char* user,
+                                         size_t user_len, int32_t override_)
+{
+    RRJL_TRY
+    {
+        service_context(s)->ReleaseObjectLock(std::string(path, path_len), std::string(user, user_len), override_ != 0);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
 
 int32_t rrjl_object_send_event(rrjl_object* o, const char* name, size_t name_len, rrjl_elem* const* args,
                                int32_t nargs)

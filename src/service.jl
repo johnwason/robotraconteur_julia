@@ -41,16 +41,18 @@ const REQ_CALLBACK = Int32(4)
     ServiceObject(node, objtype, impl)
 
 A host object of `objtype` (qualified) that is not yet served. Serve it with `register_service`
-or under a parent with `set_objref`.
+or under a parent with `set_objref`. With `monitor_lockable`, clients may monitor-lock it
+(`monitor_enter`); the lock is native.
 """
-function ServiceObject(node::Node, objtype::AbstractString, impl)
+function ServiceObject(node::Node, objtype::AbstractString, impl; monitor_lockable::Bool = false)
     d = node.d
     t = String(objtype)
     def = resolve(node.types, t)
     def.kind == :object || throw(ArgumentError("$t is not an object type"))
     id = new_id(d)
     p = checkptr(@ccall librrjl.rrjl_object_new(alive(node)::Ptr{Cvoid}, d.q::Ptr{Cvoid}, t::Cstring,
-                                                 sizeof(t)::Csize_t, id::Int64)::Ptr{Cvoid})
+                                                 sizeof(t)::Csize_t, id::Int64,
+                                                 Int32(monitor_lockable)::Int32)::Ptr{Cvoid})
     o = ServiceObject(p, node, id, impl, def, Dict{Tuple{String,String},ServiceObject}(), Dict{String,Any}())
     @lock d.lock d.services[id] = o
     finalizer(o) do x
@@ -266,4 +268,28 @@ function handle_request(o::ServiceObject, req::Ptr{Cvoid}, member::String, args:
         @ccall librrjl.rrjl_request_free(req::Ptr{Cvoid})::Cvoid
     end
     return
+end
+
+"""
+Set the service's discovery attributes, a `Dict{String}` of plain values (no named types).
+Clients read them with `service_attributes`.
+"""
+function set_service_attributes(s::Service, attrs::AbstractDict)
+    e = pack_value(Dict{String,Any}(String(k) => v for (k, v) in attrs), parse_type("varvalue{string}"), PLAIN_TYPES)
+    GC.@preserve e check(@ccall librrjl.rrjl_service_set_attributes(s.ptr::Ptr{Cvoid}, e.ptr::Ptr{Cvoid})::Int32)
+    return
+end
+
+"""Lock the object at `path` (with its children) for `username`, as if that user had locked it."""
+function request_object_lock(s::Service, path::AbstractString, username::AbstractString)
+    p = String(path); u = String(username)
+    check(@ccall librrjl.rrjl_service_request_object_lock(s.ptr::Ptr{Cvoid}, p::Cstring, sizeof(p)::Csize_t,
+                                                          u::Cstring, sizeof(u)::Csize_t)::Int32)
+end
+
+"""Release the lock on `path` held by `username` (`override`: whoever holds it)."""
+function release_object_lock(s::Service, path::AbstractString, username::AbstractString; override::Bool = false)
+    p = String(path); u = String(username)
+    check(@ccall librrjl.rrjl_service_release_object_lock(s.ptr::Ptr{Cvoid}, p::Cstring, sizeof(p)::Csize_t,
+                                                          u::Cstring, sizeof(u)::Csize_t, Int32(override)::Int32)::Int32)
 end

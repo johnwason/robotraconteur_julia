@@ -303,10 +303,19 @@ RRJL_API rrjl_service* rrjl_node_register_service(rrjl_node* n, rrjl_queue* q, c
                                                   const char* objtype, size_t objtype_len, int64_t service_id);
 RRJL_API int32_t rrjl_service_close(rrjl_service* s);
 RRJL_API void rrjl_service_free(rrjl_service* s);
+/* The service's discovery attributes: a packed varvalue{string} (NULL: none). */
+RRJL_API int32_t rrjl_service_set_attributes(rrjl_service* s, const rrjl_elem* attrs);
+/* Lock the object at path (and its children) for user, as if that user had locked it. */
+RRJL_API int32_t rrjl_service_request_object_lock(rrjl_service* s, const char* path, size_t path_len,
+                                                  const char* user, size_t user_len);
+RRJL_API int32_t rrjl_service_release_object_lock(rrjl_service* s, const char* path, size_t path_len,
+                                                  const char* user, size_t user_len, int32_t override_);
 
-/* A host object of type objtype (qualified). Its requests are posted to q with id. */
+/* A host object of type objtype (qualified). Its requests are posted to q with id.
+ * flags: RRJL_OBJECT_MONITOR_LOCKABLE lets clients monitor-lock it (a native lock). */
+#define RRJL_OBJECT_MONITOR_LOCKABLE 1
 RRJL_API rrjl_object* rrjl_object_new(rrjl_node* n, rrjl_queue* q, const char* objtype, size_t objtype_len,
-                                      int64_t id);
+                                      int64_t id, int32_t flags);
 /* The handle only; the object lives while a service or a parent holds it. */
 RRJL_API void rrjl_object_free(rrjl_object* o);
 /* Serve child as objref name[index] of parent (index empty for none); child NULL removes it. */
