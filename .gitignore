@@ -1,3 +1,6 @@
 build/
 .deps/
 Manifest.toml
+deps/usr/
+deps/build/
+build-native/

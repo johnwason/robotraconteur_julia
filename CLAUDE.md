@@ -60,6 +60,7 @@ The reasons are recorded so that later sessions do not reopen these decisions wi
 | D9 | Julia does the packing and unpacking. Native code exposes `MessageElement` handles with typed accessors, and the member type information from the service definition. | Keeps the C API small and value-agnostic, as the Python, Ruby and Go packers are. |
 | D10 | C API conventions: opaque handles freed by Julia finalizers or explicit `close`. An `Int32` status, with the error name and message from `rrjl_last_error`. UTF-8 strings as pointer and length in both directions. | Plain C ABI, with no C++ exceptions across the boundary. |
 | D11 | The drainer runs `drain` through `Base.invokelatest` once per wake, and yields every `DRAIN_BATCH` (256) events. Service handlers and event listeners each run in their own task, so they may make blocking RR calls. | Without `invokelatest`, the drainer fails with "method too new" on user callbacks. Without yields, a busy producer starves its thread. Both seen in the Phase 1 spike (`PROGRESS.md`). |
+| D12 | Packaging is a build from source: `scripts/build_native.sh` (run by `Pkg.build` from `deps/build.jl`) clones the pinned core, builds it static, then `librrjl`. The package finds the library in `RRJL_LIB`, then `deps/usr/lib`, then `build/native`. | The experimental tier needs no BinaryBuilder/JLL pipeline; same approach as the Ruby repo's user build. Recorded 2026-12-17 (`PROGRESS.md`). |
 
 ## Milestones
 

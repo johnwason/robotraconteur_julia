@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+# The jobs only read the repository. Actions are pinned to commit SHAs (version in the comment).
+permissions:
+  contents: read
+
+env:
+  # Robot Raconteur core: RR_COMMIT of scripts/pins.sh
+  RR_REPO: robotraconteur/robotraconteur
+  RR_REF: ef48663f637ed1495a09264ea7561ddaff5b672e
+
+jobs:
+  # The development build and every test, in the podman dev image (no network for build and tests)
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: robotraconteur_julia
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          repository: ${{ env.RR_REPO }}
+          ref: ${{ env.RR_REF }}
+          path: robotraconteur
+      - name: Check the pinned core
+        run: |
+          grep -q "RR_COMMIT=${{ env.RR_REF }}" robotraconteur_julia/scripts/pins.sh \
+            || { echo "::error::scripts/pins.sh RR_COMMIT differs from RR_REF"; exit 1; }
+      - name: Restore dev image
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rr-julia-dev.tar
+          key: rr-julia-dev-${{ hashFiles('robotraconteur_julia/docker/Dockerfile.dev', 'robotraconteur_julia/scripts/pins.sh') }}
+      - name: Load or build dev image
+        run: |
+          if [ -f "${{ runner.temp }}/rr-julia-dev.tar" ]; then
+            podman load -i "${{ runner.temp }}/rr-julia-dev.tar"
+          else
+            robotraconteur_julia/scripts/podman.sh image
+            podman save -o "${{ runner.temp }}/rr-julia-dev.tar" localhost/rr-julia-dev:latest
+          fi
+      - name: Build
+        env:
+          RR_SRC_DIR: ${{ github.workspace }}/robotraconteur
+          JOBS: "4"
+        run: robotraconteur_julia/scripts/podman.sh build
+      - name: Test (no network)
+        env:
+          RR_SRC_DIR: ${{ github.workspace }}/robotraconteur
+        run: robotraconteur_julia/scripts/podman.sh test
+
+  # The user build from the README on a plain runner: scripts/build_native.sh, then the
+  # Reynard example test against that library.
+  linux-user-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: robotraconteur_julia
+      - name: apt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build git \
+            libboost-all-dev libssl-dev libdbus-1-dev libbluetooth-dev libusb-1.0-0-dev
+      - name: Julia (pinned tarball, checked against its sha256)
+        run: |
+          . robotraconteur_julia/scripts/pins.sh
+          curl -fsSL -o "$RUNNER_TEMP/julia.tar.gz" "$JULIA_URL"
+          echo "$JULIA_SHA256  $RUNNER_TEMP/julia.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/julia"
+          tar -xzf "$RUNNER_TEMP/julia.tar.gz" -C "$RUNNER_TEMP/julia" --strip-components=1
+          echo "$RUNNER_TEMP/julia/bin" >> "$GITHUB_PATH"
+      - name: Build the native library
+        # No RR_SRC: the script clones its default core commit, as for a user
+        env:
+          JOBS: "4"
+        run: robotraconteur_julia/scripts/build_native.sh "$HOME/rr-julia"
+      - name: Run the Reynard example test
+        env:
+          RRJL_LIB: /home/runner/rr-julia/lib/librrjl.so
+        run: |
+          cd robotraconteur_julia
+          julia --project=. --startup-file=no test/examples/test_reynard.jl

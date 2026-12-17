@@ -11,7 +11,7 @@ report is below.
 | 2. Every member type, client and service, plus broadcasters | done (Julia to Julia; C++ peers in M4) | `test/unit/test_members.jl`: every member kind between two nodes over `rr+intra` |
 | 3. Subscriptions, discovery, security, timers, logging, JSON codec | done | `test/unit/test_json_codec.jl` (port of `test_json_codec.py`, pulled types with two nodes), `test_node.jl` (timers, node time, log handler, password auth), `test_subscription.jl` (discovery and subscriptions over `rr+intra`) |
 | 4. Interop and crosscheck tests | done | `test/interop/test_interop.jl`: the ports of `ServiceTestClient` 1–3 against the C++ `robotraconteur_test_server` (483 checks). `test/crosscheck/test_crosscheck.jl`: the Julia ports of `ServiceTest` 1–3 (`test/support/services`) over TCP, against the C++ programs `robotraconteur_test_service`, `_service2` and `_service3` (all gtest cases pass) and against the Julia client ports (245 checks) |
-| 5. Reynard, packaging, README, CI | not started | |
+| 5. Reynard, packaging, README, CI | done, except CI never ran (no remote, by rule) | `test/examples/test_reynard.jl` (13 checks over TCP); `scripts/build_native.sh` and `deps/build.jl` (`Pkg.build`); `README.md`; `.github/workflows/ci.yml` (written, not run) |
 
 ### Value mapping (milestone 1)
 
@@ -119,9 +119,11 @@ Julia.
 ### Blockers
 
 None for Phase 2. Risks and open items:
-- **Packaging** is the largest unknown. A registered package would need the native library (static core, Boost,
-  OpenSSL) as an artifact, through BinaryBuilder or a prebuilt tarball. For the experimental tier, a `Pkg.build`
-  step that runs CMake is the realistic first target.
+- **Packaging** is a build from source: `Pkg.build` runs `scripts/build_native.sh` (clones the pinned core,
+  builds it static, then `librrjl`). A registered package would need the library as a JLL artifact
+  (BinaryBuilder).
+- **CI is untested:** `.github/workflows/ci.yml` mirrors the Ruby repo's jobs, but this repo has no remote, so
+  it never ran.
 - **Pod and namedarray memories** are served and read natively as raw bytes (`native/src/memory.cpp`),
   with element sizes estimated as RobotRaconteurGen does.
 - **Service pipes and wires** have modes: all endpoints together (`ServicePipe`), per connection
@@ -137,8 +139,9 @@ None for Phase 2. Risks and open items:
   Phase 2, as Lua does.
 - **Objrefs are a native registry (D5)**, so a service cannot create indexed objrefs on first request. The test
   services register the indexes the client tests use.
-- **The library path** (`librrjl`) is a `const` computed when the module is loaded, so precompilation bakes it in.
-  Packaging must settle this.
+- **The library path** (`librrjl`) is a `const` (`RRJL_LIB`, then `deps/usr/lib`, then `build/native`), fixed
+  when the package is precompiled. The README says to clear the cache or use `--compiled-modules=no` after
+  changing `RRJL_LIB`.
 
 ## Decisions and plan changes
 
@@ -179,12 +182,32 @@ None for Phase 2. Risks and open items:
 - 2026-12-17: struct constants are written as type "struct" in the parsed definitions, instead of being resolved
   (they made every `TestService3` client fail with "could not resolve named type struct").
 
+- 2026-12-17: the Julia `WireBroadcaster` replaces the core's connect callback. The core's
+  `ConnectionConnectedBase` sends the stored out value uncopied even with `copy_element`, and the TCP string
+  table then encodes it in place: a struct wire's later peeks and connections failed with "Invalid local string
+  table code", and the client dropped the connection. Found by the Reynard test (struct wire over TCP); intra
+  hides it. Write-up: `docs/upstream-proposals/wire-broadcaster-connect-copy.md`.
+- 2026-12-17: packaging is a build from source (`scripts/build_native.sh`, run by `Pkg.build`), as the Ruby
+  repo's user build. A JLL artifact is left for a later, non-experimental tier.
+
 ## Next
 
-- Phase 2 milestone 5: the Reynard example, packaging (`Project.toml`, the native library as a build step), a
-  README with the experimental warning and known limits, and Linux CI.
+Phase 2 is complete except that CI has never run. Open items, by value:
+- Push the repo (only when the user asks) and get `.github/workflows/ci.yml` green.
+- ASan and TSan runs of the suite (the request teardown path, see Blockers).
+- Lazy objrefs (a host callback for `GetSubObj`, which the core calls synchronously).
 
 ## Session log
+
+### 2026-12-17 (session 1, continued): Phase 2 milestone 5
+- The Reynard example (`examples/reynard_the_robot`) and its test; `scripts/build_native.sh`, `deps/build.jl`,
+  the library lookup order; `README.md`; `.github/workflows/ci.yml`.
+- Found by the Reynard test: the core's broadcaster connect path encodes the stored out value in place (see
+  Decisions). Worked around natively; upstream write-up in `docs/upstream-proposals`.
+- Verified: `scripts/podman.sh test`: 24 passed, 0 failed (12 files, 1 and 4 threads). The user build in the
+  dev container, offline: `RR_SRC=/work/robotraconteur scripts/build_native.sh /tmp/rrjl` built the core and
+  `librrjl` (`nm -D`: no exports but `rrjl_*`), and `test_reynard.jl` with `RRJL_LIB=/tmp/rrjl/lib/librrjl.so`
+  passed 13 checks. The clone path of the script and the CI workflow need the network and were not run.
 
 ### 2026-12-17 (session 1, continued): Phase 2 milestone 4
 - Interop: the ports of `ServiceTestClient` 1–3 (`test/support/clienttests`) against the C++ test server. Added

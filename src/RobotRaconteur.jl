@@ -37,8 +37,17 @@ export RRError, Node, Client, Service, connect_service, disconnect, get_property
        request_object_lock, release_object_lock, set_service_attributes, monitor_enter, monitor_exit, monitor, service_attributes,
        get_constants
 
-# The native library. RRJL_LIB overrides the development build's location.
-const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))
+# The native library: RRJL_LIB if set, else the one Pkg.build installed (deps/usr/lib), else the
+# development build (scripts/podman.sh build). The path is fixed when the package is
+# precompiled: after setting RRJL_LIB, precompile again (Base.compilecache) or start Julia with
+# --compiled-modules=no.
+function find_librrjl()
+    haskey(ENV, "RRJL_LIB") && return ENV["RRJL_LIB"]
+    built = normpath(joinpath(@__DIR__, "..", "deps", "usr", "lib", "librrjl.so"))
+    isfile(built) && return built
+    normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so"))
+end
+const librrjl = find_librrjl()
 
 """
     RRError(name, message; sub_name="", param=nothing)
