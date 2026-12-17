@@ -8,6 +8,7 @@
 #include <RobotRaconteur.h>
 
 #include <boost/thread/mutex.hpp>
+#include <boost/thread/condition_variable.hpp>
 
 #include <atomic>
 #include <cstdint>
@@ -307,10 +308,26 @@ struct rrjl_node
     RR_SHARED_PTR<RobotRaconteur::TcpTransport> tcp;
     RR_SHARED_PTR<RobotRaconteur::IntraTransport> intra;
 };
+namespace rrjl
+{
+// A held monitor lock. The core's monitor lock belongs to the thread that entered it
+// (ClientContext::MonitorEnter locks the stub's mutex), so one thread enters, waits for the
+// exit request, and exits.
+struct MonitorHold
+{
+    boost::mutex m;
+    boost::condition_variable cv;
+    bool exit = false;
+    int64_t exit_op = 0; // 0: nobody waits (the client was freed)
+};
+} // namespace rrjl
+
 struct rrjl_client
 {
     RR_SHARED_PTR<rrjl::DynamicStub> stub;
     rrjl::QueueWeak queue; // where completions of this client's ops go
+    std::shared_ptr<rrjl::MonitorHold> monitor;
+    ~rrjl_client();
 };
 struct rrjl_request
 {

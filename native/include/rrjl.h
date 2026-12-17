@@ -244,6 +244,17 @@ RRJL_API int32_t rrjl_client_enable_events(rrjl_client* c, rrjl_queue* q, int64_
 RRJL_API int32_t rrjl_client_get_objref_async(rrjl_client* c, const char* name, size_t name_len, const char* index,
                                               size_t index_len, int64_t op_id);
 
+/* Object locks. Completion: RRJL_EV_OP with the core's result string ("OK") as the event member. */
+RRJL_API int32_t rrjl_client_request_lock_async(rrjl_client* c, int32_t client_lock, int64_t op_id);
+RRJL_API int32_t rrjl_client_release_lock_async(rrjl_client* c, int64_t op_id);
+/* Monitor locks. The core's lock belongs to the thread that entered it, so each held lock has its own
+ * thread, which enters, then waits for rrjl_client_monitor_exit_async (or the client's free) and exits.
+ * One lock at a time per client handle. timeout_ms < 0: forever. */
+RRJL_API int32_t rrjl_client_monitor_enter_async(rrjl_client* c, int32_t timeout_ms, int64_t op_id);
+RRJL_API int32_t rrjl_client_monitor_exit_async(rrjl_client* c, int64_t op_id);
+/* Service attributes. Completion: RRJL_EV_OP with elem 0 = a varvalue{string} map. */
+RRJL_API int32_t rrjl_client_attributes_async(rrjl_client* c, int64_t op_id);
+
 /* ---- Client wires and pipes ----------------------------------------------------- */
 
 /* Completion: RRJL_EV_OP with an rrjl_wire_connection* from rrjl_event_take_handle. */

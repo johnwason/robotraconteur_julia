@@ -488,6 +488,17 @@ int32_t rrjl_client_disconnect_async(rrjl_client* c, int64_t op_id)
 
 void rrjl_client_free(rrjl_client* c) { delete c; }
 
+
+rrjl_client::~rrjl_client()
+{
+    if (std::shared_ptr<rrjl::MonitorHold> hold = monitor)
+    {
+        boost::mutex::scoped_lock lock(hold->m);
+        hold->exit = true; // the monitor thread exits the lock; nobody waits for it
+        hold->cv.notify_all();
+    }
+}
+
 int32_t rrjl_client_type(rrjl_client* c, const char** name, size_t* name_len)
 {
     RRJL_TRY
@@ -618,6 +629,168 @@ int32_t rrjl_client_get_objref_async(rrjl_client* c, const char* name, size_t na
         else
             s->AsyncFindObjRef(n, str(index, index_len), h, timeout_of(s));
         return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+namespace
+{
+// Runs a synchronous core call on a pool thread and completes op_id (D3: Julia never waits in ccall).
+int32_t pool_op(rrjl_client* c, int64_t op_id, std::function<void(std::unique_ptr<Event>&)> f)
+{
+    RR_SHARED_PTR<DynamicStub> s = live_stub(c);
+    QueueWeak q = c->queue;
+    bool posted = RobotRaconteurNode::TryPostToThreadPool(s->RRGetNode(), [q, op_id, f]() {
+        std::unique_ptr<Event> ev(new Event());
+        RRErr err;
+        try
+        {
+            f(ev);
+        }
+        catch (RobotRaconteurException& e)
+        {
+            err = RobotRaconteurExceptionUtil::DownCastException(e);
+        }
+        catch (std::exception& e)
+        {
+            err = RR_MAKE_SHARED<UnknownException>("std::exception", e.what());
+        }
+        post_op(q, op_id, std::move(ev), err);
+    });
+    if (!posted)
+        throw InvalidOperationException("node is shut down");
+    return 0;
+}
+
+void post_lock_result(const QueueWeak& q, int64_t op_id, const RR_SHARED_PTR<std::string>& res, const RRErr& err)
+{
+    std::unique_ptr<Event> ev(new Event());
+    if (res)
+        ev->member = *res;
+    post_op(q, op_id, std::move(ev), err);
+}
+} // namespace
+
+int32_t rrjl_client_request_lock_async(rrjl_client* c, int32_t client_lock, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<DynamicStub> s = live_stub(c);
+        QueueWeak q = c->queue;
+        s->RRGetNode()->AsyncRequestObjectLock(
+            s, client_lock ? RobotRaconteurObjectLockFlags_CLIENT_LOCK : RobotRaconteurObjectLockFlags_USER_LOCK,
+            [q, op_id](const RR_SHARED_PTR<std::string>& r, const RRErr& e) { post_lock_result(q, op_id, r, e); },
+            timeout_of(s));
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_release_lock_async(rrjl_client* c, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<DynamicStub> s = live_stub(c);
+        QueueWeak q = c->queue;
+        s->RRGetNode()->AsyncReleaseObjectLock(
+            s, [q, op_id](const RR_SHARED_PTR<std::string>& r, const RRErr& e) { post_lock_result(q, op_id, r, e); },
+            timeout_of(s));
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_monitor_enter_async(rrjl_client* c, int32_t timeout_ms, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        RR_WEAK_PTR<DynamicStub> ws = live_stub(c);
+        if (c->monitor)
+            throw InvalidOperationException("this client already holds its monitor lock");
+        std::shared_ptr<MonitorHold> hold = std::make_shared<MonitorHold>();
+        QueueWeak q = c->queue;
+        boost::thread th([ws, q, op_id, timeout_ms, hold]() {
+            RR_SHARED_PTR<DynamicStub> s1 = ws.lock();
+            RRErr err;
+            try
+            {
+                if (!s1)
+                    throw InvalidOperationException("the client is closed");
+                s1->RRGetNode()->MonitorEnter(s1, timeout_ms < 0 ? RR_TIMEOUT_INFINITE : timeout_ms);
+            }
+            catch (RobotRaconteurException& e)
+            {
+                err = RobotRaconteurExceptionUtil::DownCastException(e);
+            }
+            catch (std::exception& e)
+            {
+                err = RR_MAKE_SHARED<UnknownException>("std::exception", e.what());
+            }
+            post_op(q, op_id, std::unique_ptr<Event>(new Event()), err);
+            if (err)
+                return;
+            int64_t exit_op = 0;
+            {
+                boost::mutex::scoped_lock lock(hold->m);
+                while (!hold->exit)
+                    hold->cv.wait(lock);
+                exit_op = hold->exit_op;
+            }
+            RRErr err2;
+            try
+            {
+                s1->RRGetNode()->MonitorExit(s1);
+            }
+            catch (RobotRaconteurException& e)
+            {
+                err2 = RobotRaconteurExceptionUtil::DownCastException(e);
+            }
+            catch (std::exception& e)
+            {
+                err2 = RR_MAKE_SHARED<UnknownException>("std::exception", e.what());
+            }
+            if (exit_op != 0)
+                post_op(q, exit_op, std::unique_ptr<Event>(new Event()), err2);
+        });
+        th.detach();
+        c->monitor = hold;
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_monitor_exit_async(rrjl_client* c, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        std::shared_ptr<MonitorHold> hold = c->monitor;
+        if (!hold)
+            throw InvalidOperationException("this client does not hold its monitor lock");
+        c->monitor.reset();
+        boost::mutex::scoped_lock lock(hold->m);
+        hold->exit = true;
+        hold->exit_op = op_id;
+        hold->cv.notify_all();
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_attributes_async(rrjl_client* c, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        RR_WEAK_PTR<DynamicStub> ws = live_stub(c);
+        return pool_op(c, op_id, [ws](std::unique_ptr<Event>& ev) {
+            RR_SHARED_PTR<DynamicStub> s1 = ws.lock();
+            if (!s1)
+                throw InvalidOperationException("the client is closed");
+            RR_SHARED_PTR<RobotRaconteurNode> n = s1->RRGetNode();
+            std::map<std::string, RR_INTRUSIVE_PTR<RRValue> > a = n->GetServiceAttributes(s1);
+            RR_INTRUSIVE_PTR<RRMap<std::string, RRValue> > m = AllocateEmptyRRMap<std::string, RRValue>();
+            m->GetStorageContainer() = a;
+            ev->elems.push_back(CreateMessageElement("value", RobotRaconteur::detail::packing::PackMapType<std::string, RRValue>(m, n.get())));
+        });
     }
     RRJL_CATCH(-1)
 }
