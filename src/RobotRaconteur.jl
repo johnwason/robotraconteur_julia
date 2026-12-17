@@ -33,7 +33,8 @@ export RRError, Node, Client, Service, connect_service, disconnect, get_property
        add_client_connect_listener, add_client_disconnect_listener, add_client_connect_failed_listener,
        subscribe_wire, subscribe_pipe, set_out_value_all, send_packet_all, active_connection_count,
        find_service_by_type, find_node_by_name,
-       request_object_lock, release_object_lock, monitor_enter, monitor_exit, monitor, service_attributes
+       request_object_lock, release_object_lock, monitor_enter, monitor_exit, monitor, service_attributes,
+       get_constants
 
 # The native library. RRJL_LIB overrides the development build's location.
 const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))

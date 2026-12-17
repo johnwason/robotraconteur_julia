@@ -188,7 +188,10 @@ void constant_lines(std::ostringstream& o, Resolver& r, const std::string& entry
         for (char& ch : v)
             if (ch == '\t' || ch == '\n')
                 ch = ' ';
-        o << "constant\t" << entry << "\t" << c->Name << "\t" << r.type(c->Type) << "\t" << v << "\n";
+        // a struct constant ({field: constant, ...}) has the type "struct", which names no type
+        bool st = c->Type->Type == DataTypes_namedtype_t && c->Type->TypeString == "struct";
+        o << "constant\t" << entry << "\t" << c->Name << "\t" << (st ? std::string("struct") : r.type(c->Type)) << "\t"
+          << v << "\n";
     }
 }
 

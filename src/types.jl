@@ -224,3 +224,80 @@ function resolve(ctx::TypeContext, name::AbstractString)
     e
 end
 resolve(ctx::TypeContext, t::TypeDef) = resolve(ctx, t.base)
+
+# ---- constants and enums
+
+# A robdef string constant: JSON-style escapes, including UTF-16 surrogate pairs.
+function parse_string_constant(s::AbstractString)
+    s = strip(s)
+    (startswith(s, '"') && endswith(s, '"')) || return String(s)
+    cu = collect(s[2:prevind(s, lastindex(s))])
+    out = IOBuffer(); i = 1
+    while i <= length(cu)
+        c = cu[i]
+        if c != '\\' || i == length(cu)
+            write(out, c); i += 1; continue
+        end
+        e = cu[i+1]; i += 2
+        if e == 'u'
+            u = parse(UInt16, String(cu[i:i+3]); base = 16); i += 4
+            if 0xd800 <= u <= 0xdbff && i + 5 <= length(cu) + 1 && cu[i] == '\\' && cu[i+1] == 'u'
+                lo = parse(UInt16, String(cu[i+2:i+5]); base = 16); i += 6
+                write(out, Char(0x10000 + ((UInt32(u) - 0xd800) << 10) + (UInt32(lo) - 0xdc00)))
+            else
+                write(out, Char(u))
+            end
+        else
+            write(out, get(Dict('n' => '\n', 't' => '\t', 'r' => '\r', 'b' => '\b', 'f' => '\f'), e, e))
+        end
+    end
+    String(take!(out))
+end
+
+function parse_number_constant(T::DataType, s::AbstractString)
+    s = replace(strip(s), "+" => "")
+    neg = startswith(s, "-")
+    body = neg ? s[2:end] : s
+    if T <: Integer && startswith(lowercase(body), "0x")
+        v = parse(BigInt, body[3:end]; base = 16)
+        return T(neg ? -v : v)
+    end
+    T <: Integer ? parse(T, s) : parse(T, s)
+end
+
+function parse_constant(t::TypeDef, s::AbstractString)
+    t.datatype == DT_STRING && return parse_string_constant(s)
+    T = get(NUMERIC_TYPES, t.datatype, nothing)
+    T === nothing && return String(s)    # struct constants stay as their robdef text
+    if t.arraytype == ARRAY_ARRAY
+        inner = strip(strip(s), ['{', '}', ' '])
+        isempty(inner) && return T[]
+        return T[parse_number_constant(T, x) for x in split(inner, ',')]
+    end
+    parse_number_constant(T, s)
+end
+
+"""
+    get_constants(c::Client, service) -> Dict{String,Any}
+    get_constants(node::Node, service) -> Dict{String,Any}
+
+The constants and enums of service definition `service` (e.g. `"com.example.myservice"`):
+constant name => value (numbers, numeric vectors and strings; struct constants as their robdef
+text), and enum name => Dict(value name => Int32). Object constants are under the object's name.
+"""
+function constants_of(ctx::TypeContext, service::AbstractString)
+    sd = service_def(ctx, String(service))
+    out = Dict{String,Any}()
+    for (n, t, v) in sd.constants
+        out[n] = parse_constant(t, v)
+    end
+    for (qn, e) in sd.entries
+        short = String(last(split(qn, '.')))
+        if e.kind == :enum
+            out[short] = Dict{String,Int32}(e.enum_values)
+        elseif !isempty(e.constants)
+            out[short] = Dict{String,Any}(n => parse_constant(t, v) for (n, t, v) in e.constants)
+        end
+    end
+    out
+end

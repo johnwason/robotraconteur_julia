@@ -271,3 +271,6 @@ function service_attributes(c::Client)
     end
     unpack(res.elems[1], parse_type("varvalue{string}"), c.types)
 end
+
+get_constants(c::Client, service::AbstractString) = constants_of(c.types, service)
+get_constants(n::Node, service::AbstractString) = constants_of(n.types, service)
