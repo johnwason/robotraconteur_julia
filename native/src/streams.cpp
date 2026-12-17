@@ -215,7 +215,7 @@ void WireMember::use(int32_t mode)
         throw InvalidArgumentException("invalid wire mode");
     mode_ = mode;
     if (mode == 1)
-        bcast_ = RR_MAKE_SHARED<WireBroadcaster<Elem> >();
+        bcast_ = RR_MAKE_SHARED<CopyingWireBroadcaster>();
     else if (mode == 2)
         recv_ = RR_MAKE_SHARED<WireUnicastReceiver<Elem> >();
     if (server_)
@@ -248,7 +248,7 @@ void WireMember::attach_now()
         if (lifespan_ >= 0)
             bcast_->SetOutValueLifespan(lifespan_);
         if (pending_)
-            bcast_->SetOutValue(pending_);
+            bcast_->set(pending_);
     }
     else if (mode_ == 3)
     {
@@ -282,7 +282,7 @@ void WireMember::set_out_value(const Elem& v)
         throw InvalidOperationException("wire '" + name + "' is not a broadcaster");
     pending_ = v;
     if (attached_)
-        bcast_->SetOutValue(v);
+        bcast_->set(v);
 }
 
 bool WireMember::try_in_value(Elem& v, TimeSpec& ts)
@@ -354,7 +354,7 @@ void PipeMember::configure()
     configured_ = true;
     if (mode_ == 3)
     {
-        bcast_ = RR_MAKE_SHARED<PipeBroadcaster<Elem> >();
+        bcast_ = RR_MAKE_SHARED<CopyingPipeBroadcaster>();
         bcast_->Init(server_, backlog_);
         return;
     }

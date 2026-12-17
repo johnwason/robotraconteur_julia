@@ -12,7 +12,7 @@ while [ $# -gt 0 ]; do
     *) files+=("$1"); shift ;;
   esac
 done
-[ ${#files[@]} -eq 0 ] && files=(test/unit/*.jl test/interop/*.jl test/crosscheck/*.jl test/spike/threading.jl test/spike/client.jl test/spike/service.jl)
+[ ${#files[@]} -eq 0 ] && files=(test/unit/*.jl test/interop/*.jl test/crosscheck/*.jl test/examples/*.jl test/spike/threading.jl test/spike/client.jl test/spike/service.jl)
 
 export RR_TEST_BIN=${RR_TEST_BIN:-$PWD/build/rr/test/out_reldebug/bin}
 export RR_SOURCE_DIR=${RR_SOURCE_DIR:-$(cd .. && pwd)/robotraconteur}
