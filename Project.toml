@@ -1,0 +1,7 @@
+name = "RobotRaconteur"
+uuid = "be0eae39-0a7e-441b-beef-c5482b539bca"
+version = "0.0.1"
+authors = ["John Wason"]
+
+[compat]
+julia = "1.13"

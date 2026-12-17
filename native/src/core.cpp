@@ -339,7 +339,10 @@ rrjl_test_burst* rrjl_test_burst_start(rrjl_queue* qh, int32_t nthreads, int64_t
                     ev->kind = RRJL_EV_TEST;
                     ev->id = (static_cast<int64_t>(t) << 40) | i;
                     if (!q->post(std::move(ev)))
-                        bp->refused++;
+                    {
+                        bp->refused += per_thread - i; // the queue is closed: count the rest and stop
+                        break;
+                    }
                 }
                 bp->running--;
             }));

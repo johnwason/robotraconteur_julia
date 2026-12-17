@@ -1,0 +1,42 @@
+# Copyright 2026 the robotraconteur_julia authors. SPDX-License-Identifier: Apache-2.0
+"""
+    RobotRaconteur
+
+Experimental Julia bindings for Robot Raconteur, over the C++ core through the `rrjl` C API
+(`native/include/rrjl.h`). Core threads never call Julia: they post to a queue that a Julia
+task drains (see CLAUDE.md, D2-D4).
+"""
+module RobotRaconteur
+
+export RRError, Node, Client, Service, connect_service, disconnect, get_property, set_property,
+       call_function, add_event_listener, register_service_type, start_tcp_server,
+       register_service, shutdown
+
+# The native library. RRJL_LIB overrides the development build's location.
+const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))
+
+"""An error from Robot Raconteur: the RR error name (e.g. `RobotRaconteur.ServiceError`) and message."""
+struct RRError <: Exception
+    name::String
+    message::String
+end
+Base.showerror(io::IO, e::RRError) = print(io, "RRError(", e.name, "): ", e.message)
+
+function last_error()
+    name = Ref{Ptr{UInt8}}(); nlen = Ref{Csize_t}()
+    msg = Ref{Ptr{UInt8}}(); mlen = Ref{Csize_t}()
+    @ccall librrjl.rrjl_last_error(name::Ptr{Ptr{UInt8}}, nlen::Ptr{Csize_t}, msg::Ptr{Ptr{UInt8}},
+                                   mlen::Ptr{Csize_t})::Cvoid
+    RRError(unsafe_string(name[], nlen[]), unsafe_string(msg[], mlen[]))
+end
+
+check(status::Integer) = status == 0 ? nothing : throw(last_error())
+checkptr(p::Ptr) = p == C_NULL ? throw(last_error()) : p
+
+include("dispatch.jl")
+include("pack.jl")
+include("node.jl")
+include("client.jl")
+include("service.jl")
+
+end

@@ -182,7 +182,7 @@ RRJL_API void rrjl_request_free(rrjl_request* r);
 RRJL_API rrjl_test_burst* rrjl_test_burst_start(rrjl_queue* q, int32_t nthreads, int64_t per_thread);
 /* 1 once every thread has finished posting. Never blocks. */
 RRJL_API int32_t rrjl_test_burst_done(rrjl_test_burst* b);
-/* Posts that the queue refused (it was closed). */
+/* Posts that were refused: a thread stops at its first refused post and counts the rest as refused. */
 RRJL_API int64_t rrjl_test_burst_refused(rrjl_test_burst* b);
 /* Joins the threads (blocks only if they are not done). */
 RRJL_API void rrjl_test_burst_free(rrjl_test_burst* b);
