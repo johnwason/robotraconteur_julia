@@ -1,6 +1,6 @@
 # Every member kind between a Julia client and a Julia service, two nodes over the intra
 # transport: objrefs, events, callbacks both ways, wires (broadcaster, unicast receiver,
-# peek and poke) and pipes. Memories and generators are tested separately.
+# peek and poke), pipes and memories. Generators are tested separately.
 
 using Test
 using RobotRaconteur
@@ -15,6 +15,10 @@ stdver 0.10
 struct Sample
     field double t
     field int32[] data
+end
+
+pod PSample
+    field double x
 end
 
 object Root
@@ -34,6 +38,11 @@ object Root
     wire Sample command [writeonly]
     pipe Sample samples
     pipe double[] reports [readonly]
+    memory double[] buf
+    memory int16[*] grid
+    memory cdouble[] cbuf [readonly]
+    memory bool[] flags
+    memory PSample[] notsupported
 end
 
 object Child
@@ -225,6 +234,49 @@ try
             @test_throws RRError send_packet(r, [1.0])   # readonly pipe
             close(r)
             close(p)
+        end
+
+        @testset "memories" begin
+            sbuf = set_memory(root, "buf", collect(1.0:100.0))
+            sgrid = set_memory(root, "grid", reshape(Int16.(1:24), 4, 6))
+            set_memory(root, "cbuf", ComplexF64[1 + 2im, 3 - 4im])
+            set_memory(root, "flags", [true, false, true])
+            @test_throws RRError set_memory(root, "notsupported", [1.0])
+            @test_throws ArgumentError set_memory(root, "buf", zeros(2, 2))
+
+            buf = get_memory(c, "buf")
+            @test eltype(buf) == Float64
+            @test length(buf) == 100 && size(buf) == (100,)
+            @test read_memory(buf, 5, 3) == [5.0, 6.0, 7.0]
+            @test buf[10:12] == [10.0, 11.0, 12.0]
+            @test buf[100] == 100.0
+            write_memory(buf, 2, [-2.0, -3.0])
+            @test sbuf[1:4] == [1.0, -2.0, -3.0, 4.0]     # the service's own handle sees it
+            buf[50:51] = [0.5, 0.25]
+            @test read_memory(sbuf, 50, 2) == [0.5, 0.25]
+            @test_throws RRError read_memory(buf, 99, 5)   # past the end
+            @test read_memory(buf, 1, 0) == Float64[]
+
+            grid = get_memory(c, "grid")
+            @test size(grid) == (4, 6) && ndims(grid) == 2
+            @test read_memory(grid, (2, 3), (2, 2)) == Int16[10 14; 11 15]
+            @test grid[1:4, 1:6] == reshape(Int16.(1:24), 4, 6)
+            grid[3:4, 5:6] = Int16[-1 -3; -2 -4]
+            @test sgrid[3:4, 5:6] == Int16[-1 -3; -2 -4]
+            @test_throws InexactError grid[1, 1] = 1.5
+
+            cb = get_memory(c, "cbuf")
+            @test cb[1:2] == ComplexF64[1 + 2im, 3 - 4im]
+            @test_throws RRError cb[1] = 0.0im       # readonly
+            fl = get_memory(c, "flags")
+            @test fl[1:3] == [true, false, true]
+            fl[2] = true
+            @test fl[1:3] == [true, true, true]
+            @test_throws RRError get_memory(c, "notsupported")
+
+            big = set_memory(root, "buf", rand(1_000_000))   # replaces the served buffer
+            @test length(buf) == 1_000_000
+            @test read_memory(buf, 1, 1_000_000) == read_memory(big, 1, 1_000_000)
         end
 
         @testset "concurrent calls with callbacks" begin

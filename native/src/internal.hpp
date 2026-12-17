@@ -260,12 +260,17 @@ class HostServiceObject : public RR::RRObject
     std::shared_ptr<struct PipeMember> pipe(const std::string& name);
     void shutdown_streams();
 
+    // Memories of this object (memory.cpp), served by the core without the host.
+    void set_memory(const std::string& name, const std::shared_ptr<struct MemoryAccess>& m);
+    std::shared_ptr<struct MemoryAccess> memory(const std::string& name);
+
   private:
     boost::mutex m_;
     std::map<std::string, RR_SHARED_PTR<HostServiceObject> > children_;
     std::vector<RR_WEAK_PTR<HostSkel> > skels_;
     std::map<std::string, std::shared_ptr<struct WireMember> > wires_;
     std::map<std::string, std::shared_ptr<struct PipeMember> > pipes_;
+    std::map<std::string, std::shared_ptr<struct MemoryAccess> > memories_;
 };
 
 RR_SHARED_PTR<RR::ServiceSkel> create_host_skel(boost::string_ref path, const RR_SHARED_PTR<RR::RRObject>& obj,

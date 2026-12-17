@@ -17,7 +17,9 @@ export RRError, Node, Client, Service, connect_service, disconnect, get_property
        TimeSpec, WireConnection, PipeEndpoint, WireBroadcaster, WireUnicastReceiver, ServicePipe,
        connect_wire, connect_pipe, in_value, out_value, try_in_value, try_out_value, set_out_value, set_lifespan,
        add_value_listener, add_close_listener, add_packet_listener, peek_in_value, peek_out_value,
-       poke_out_value, send_packet, receive_packet, try_receive_packet, available, endpoint_index
+       poke_out_value, send_packet, receive_packet, try_receive_packet, available, endpoint_index,
+       # memories
+       Memory, get_memory, set_memory, read_memory, write_memory
 
 # The native library. RRJL_LIB overrides the development build's location.
 const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))
@@ -55,5 +57,6 @@ include("node.jl")
 include("client.jl")
 include("service.jl")
 include("streams.jl")
+include("memory.jl")
 
 end

@@ -44,6 +44,7 @@ typedef struct rrjl_test_burst rrjl_test_burst;
 typedef struct rrjl_object rrjl_object;
 typedef struct rrjl_wire_connection rrjl_wire_connection;
 typedef struct rrjl_pipe_endpoint rrjl_pipe_endpoint;
+typedef struct rrjl_memory rrjl_memory;
 
 /* The type of a value, from the service definition (TypeDefinition). The
  * numeric codes are the core's DataTypes, DataTypes_ArrayTypes and
@@ -299,6 +300,25 @@ RRJL_API int32_t rrjl_object_pipe_send(rrjl_object* o, const char* name, size_t 
 /* A packet from any endpoint, or *out NULL. Packets are announced by RRJL_EV_STREAM events. */
 RRJL_API int32_t rrjl_object_pipe_receive(rrjl_object* o, const char* name, size_t name_len, rrjl_elem** out);
 RRJL_API int32_t rrjl_object_pipe_available(rrjl_object* o, const char* name, size_t name_len, int64_t* n);
+
+/* ---- Memories (numeric element types) ------------------------------------------ */
+
+/* A client of memory name. Each access is one RR request, run on a pool thread. */
+RRJL_API rrjl_memory* rrjl_client_memory(rrjl_client* c, const char* name, size_t name_len);
+/* Serve memory name of o, holding a copy of data (a numeric array of the element type, column-major) with
+ * dims (one for an array memory). The core serves it without the host. */
+RRJL_API rrjl_memory* rrjl_object_memory(rrjl_node* n, rrjl_object* o, const char* name, size_t name_len,
+                                         const rrjl_elem* data, const uint64_t* dims, int32_t ndims);
+RRJL_API void rrjl_memory_free(rrjl_memory* m);
+RRJL_API void rrjl_memory_info(const rrjl_memory* m, int32_t* datatype, int32_t* multidim);
+/* Completion: RRJL_EV_OP with elem 0 = the dimensions (uint64 array). */
+RRJL_API int32_t rrjl_memory_dims_async(rrjl_memory* m, rrjl_queue* q, int64_t op_id);
+/* 0-based pos and count of n dimensions. Completion: RRJL_EV_OP with elem 0 = the values, column-major. */
+RRJL_API int32_t rrjl_memory_read_async(rrjl_memory* m, rrjl_queue* q, const uint64_t* pos, const uint64_t* count,
+                                        int32_t n, int64_t op_id);
+/* data holds prod(count) values, column-major. Completion: RRJL_EV_OP. */
+RRJL_API int32_t rrjl_memory_write_async(rrjl_memory* m, rrjl_queue* q, const uint64_t* pos, const rrjl_elem* data,
+                                         const uint64_t* count, int32_t n, int64_t op_id);
 
 /* Request kinds: 1 property get, 2 property set, 3 function call, 4 client callback. Arguments are the
  * event's elems: the value for a set, the parameters in order for a function or callback. */
