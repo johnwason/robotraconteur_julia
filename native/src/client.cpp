@@ -1,0 +1,477 @@
+// Copyright 2026 the robotraconteur_julia authors. SPDX-License-Identifier: Apache-2.0
+//
+// Nodes, the dynamic stub factory, and the client API. Model: robotraconteur_lua
+// rr_lua_core/src/client.cpp and context.cpp. Every client operation is async; its
+// completion is posted to a queue (CLAUDE.md D2, D3).
+#include "internal.hpp"
+
+using namespace RobotRaconteur;
+
+namespace rrjl
+{
+namespace
+{
+[[noreturn]] void not_used() { throw ServiceException("not used by the Julia binding (dynamic types)"); }
+
+// A copy of src named name. The caller's element is shared and must not be renamed.
+Elem named_copy(const std::string& name, const Elem& src)
+{
+    Elem e = CreateMessageElement(name, src->GetData());
+    e->ElementTypeName = src->ElementTypeName;
+    e->MetaData = src->MetaData;
+    e->ElementNumber = src->ElementNumber;
+    return e;
+}
+
+int32_t member_kind(const RR_SHARED_PTR<MemberDefinition>& m)
+{
+    if (RR_DYNAMIC_POINTER_CAST<PropertyDefinition>(m))
+        return 1;
+    if (RR_DYNAMIC_POINTER_CAST<FunctionDefinition>(m))
+        return 2;
+    if (RR_DYNAMIC_POINTER_CAST<EventDefinition>(m))
+        return 3;
+    if (RR_DYNAMIC_POINTER_CAST<ObjRefDefinition>(m))
+        return 4;
+    if (RR_DYNAMIC_POINTER_CAST<PipeDefinition>(m))
+        return 5;
+    if (RR_DYNAMIC_POINTER_CAST<CallbackDefinition>(m))
+        return 6;
+    if (RR_DYNAMIC_POINTER_CAST<WireDefinition>(m))
+        return 7;
+    if (RR_DYNAMIC_POINTER_CAST<MemoryDefinition>(m))
+        return 8;
+    return 0;
+}
+
+const std::vector<RR_SHARED_PTR<TypeDefinition> >* member_params(const RR_SHARED_PTR<MemberDefinition>& m)
+{
+    if (RR_SHARED_PTR<FunctionDefinition> f = RR_DYNAMIC_POINTER_CAST<FunctionDefinition>(m))
+        return &f->Parameters;
+    if (RR_SHARED_PTR<EventDefinition> e = RR_DYNAMIC_POINTER_CAST<EventDefinition>(m))
+        return &e->Parameters;
+    if (RR_SHARED_PTR<CallbackDefinition> c = RR_DYNAMIC_POINTER_CAST<CallbackDefinition>(m))
+        return &c->Parameters;
+    return nullptr;
+}
+
+RR_SHARED_PTR<TypeDefinition> member_type(const RR_SHARED_PTR<MemberDefinition>& m, int32_t which)
+{
+    if (which < 0)
+    {
+        if (RR_SHARED_PTR<PropertyDefinition> p = RR_DYNAMIC_POINTER_CAST<PropertyDefinition>(m))
+            return p->Type;
+        if (RR_SHARED_PTR<FunctionDefinition> f = RR_DYNAMIC_POINTER_CAST<FunctionDefinition>(m))
+            return f->ReturnType;
+        if (RR_SHARED_PTR<CallbackDefinition> c = RR_DYNAMIC_POINTER_CAST<CallbackDefinition>(m))
+            return c->ReturnType;
+        throw InvalidArgumentException("member '" + m->Name + "' has no value type");
+    }
+    const std::vector<RR_SHARED_PTR<TypeDefinition> >* ps = member_params(m);
+    if (!ps || static_cast<size_t>(which) >= ps->size())
+        throw InvalidArgumentException("member '" + m->Name + "' has no parameter " + std::to_string(which));
+    return (*ps)[which];
+}
+
+std::string str(const char* p, size_t n) { return std::string(p, n); }
+
+RR_SHARED_PTR<DynamicStub> live_stub(rrjl_client* c)
+{
+    if (!c->stub)
+        throw InvalidOperationException("client is closed");
+    return c->stub;
+}
+
+int32_t timeout_of(const RR_SHARED_PTR<DynamicStub>& s)
+{
+    return static_cast<int32_t>(s->RRGetNode()->GetRequestTimeout());
+}
+
+// Send req; post the completion with the response element named result (or none) to q.
+void request_async(const RR_SHARED_PTR<DynamicStub>& s, const QueueWeak& q, const RR_INTRUSIVE_PTR<MessageEntry>& req,
+                   const char* result, int64_t op_id)
+{
+    std::string result_name = result ? result : "";
+    s->AsyncProcessRequest(
+        req,
+        [q, op_id, result_name](const RR_INTRUSIVE_PTR<MessageEntry>& res, const RRErr& err) {
+            std::unique_ptr<Event> ev(new Event());
+            if (!err && res && !result_name.empty())
+            {
+                try
+                {
+                    Elem e;
+                    if (res->TryFindElement(result_name, e))
+                        ev->elems.push_back(e);
+                }
+                catch (...)
+                {}
+            }
+            post_op(q, op_id, std::move(ev), err);
+        },
+        timeout_of(s));
+}
+} // namespace
+
+// ---- StubFactory
+
+StubFactory::StubFactory(const std::string& defstring) : defstring_(defstring)
+{
+    def_ = RR_MAKE_SHARED<ServiceDefinition>();
+    def_->FromString(defstring);
+}
+
+std::string StubFactory::GetServiceName() { return def_->Name; }
+std::string StubFactory::DefString() { return defstring_; }
+RR_SHARED_PTR<ServiceDefinition> StubFactory::ServiceDef() { return def_; }
+RR_SHARED_PTR<StructureStub> StubFactory::FindStructureStub(boost::string_ref) { not_used(); }
+RR_INTRUSIVE_PTR<MessageElementNestedElementList> StubFactory::PackStructure(const RR_INTRUSIVE_PTR<RRStructure>&)
+{
+    not_used();
+}
+RR_INTRUSIVE_PTR<RRValue> StubFactory::UnpackStructure(const RR_INTRUSIVE_PTR<MessageElementNestedElementList>&)
+{
+    not_used();
+}
+RR_INTRUSIVE_PTR<MessageElementNestedElementList> StubFactory::PackPodArray(const RR_INTRUSIVE_PTR<RRPodBaseArray>&)
+{
+    not_used();
+}
+RR_INTRUSIVE_PTR<RRPodBaseArray> StubFactory::UnpackPodArray(const RR_INTRUSIVE_PTR<MessageElementNestedElementList>&)
+{
+    not_used();
+}
+RR_INTRUSIVE_PTR<MessageElementNestedElementList> StubFactory::PackPodMultiDimArray(
+    const RR_INTRUSIVE_PTR<RRPodBaseMultiDimArray>&)
+{
+    not_used();
+}
+RR_INTRUSIVE_PTR<RRPodBaseMultiDimArray> StubFactory::UnpackPodMultiDimArray(
+    const RR_INTRUSIVE_PTR<MessageElementNestedElementList>&)
+{
+    not_used();
+}
+RR_INTRUSIVE_PTR<MessageElementNestedElementList> StubFactory::PackNamedArray(const RR_INTRUSIVE_PTR<RRNamedBaseArray>&)
+{
+    not_used();
+}
+RR_INTRUSIVE_PTR<RRNamedBaseArray> StubFactory::UnpackNamedArray(
+    const RR_INTRUSIVE_PTR<MessageElementNestedElementList>&)
+{
+    not_used();
+}
+RR_INTRUSIVE_PTR<MessageElementNestedElementList> StubFactory::PackNamedMultiDimArray(
+    const RR_INTRUSIVE_PTR<RRNamedBaseMultiDimArray>&)
+{
+    not_used();
+}
+RR_INTRUSIVE_PTR<RRNamedBaseMultiDimArray> StubFactory::UnpackNamedMultiDimArray(
+    const RR_INTRUSIVE_PTR<MessageElementNestedElementList>&)
+{
+    not_used();
+}
+
+RR_SHARED_PTR<ServiceStub> StubFactory::CreateStub(boost::string_ref type, boost::string_ref path,
+                                                   const RR_SHARED_PTR<ClientContext>& context)
+{
+    boost::tuple<boost::string_ref, boost::string_ref> res = SplitQualifiedName(type);
+    std::string servicetype = res.get<0>().to_string();
+    std::string objecttype = res.get<1>().to_string();
+    if (servicetype != GetServiceName())
+        return context->GetNode()->GetServiceType(servicetype)->CreateStub(type, path, context);
+    for (const RR_SHARED_PTR<ServiceEntryDefinition>& e : def_->Objects)
+        if (e->Name == objecttype)
+        {
+            RR_SHARED_PTR<DynamicStub> o = RR_MAKE_SHARED<DynamicStub>(path, e, context);
+            o->RRInitStub();
+            return o;
+        }
+    throw ServiceException("unknown object type " + type.to_string());
+}
+
+RR_SHARED_PTR<ServiceSkel> StubFactory::CreateSkel(boost::string_ref, boost::string_ref path,
+                                                   const RR_SHARED_PTR<RRObject>& obj,
+                                                   const RR_SHARED_PTR<ServerContext>& context)
+{
+    return create_host_skel(path, obj, context);
+}
+
+RR_SHARED_PTR<ServiceFactory> DynamicStubFactory::CreateServiceFactory(boost::string_ref def)
+{
+    return RR_MAKE_SHARED<StubFactory>(def.to_string());
+}
+
+std::vector<RR_SHARED_PTR<ServiceFactory> > DynamicStubFactory::CreateServiceFactories(
+    const std::vector<std::string>& defs)
+{
+    std::vector<RR_SHARED_PTR<ServiceFactory> > out;
+    for (const std::string& d : defs)
+        out.push_back(RR_MAKE_SHARED<StubFactory>(d));
+    return out;
+}
+
+// ---- DynamicStub
+
+void DynamicStub::enable_events(const QueuePtr& q, int64_t listener_id)
+{
+    boost::mutex::scoped_lock lock(m_);
+    events_queue_ = q;
+    listener_id_ = listener_id;
+}
+
+void DynamicStub::DispatchEvent(const RR_INTRUSIVE_PTR<MessageEntry>& m)
+{
+    QueuePtr q;
+    int64_t id;
+    {
+        boost::mutex::scoped_lock lock(m_);
+        q = events_queue_.lock();
+        id = listener_id_;
+    }
+    if (!q)
+        return; // nobody listens
+    std::unique_ptr<Event> ev(new Event());
+    ev->kind = RRJL_EV_EVENT;
+    ev->id = id;
+    ev->member = m->MemberName.str().to_string();
+    RR_SHARED_PTR<EventDefinition> def = RR_DYNAMIC_POINTER_CAST<EventDefinition>(find_member(objtype, ev->member));
+    if (!def)
+        return;
+    for (const RR_SHARED_PTR<TypeDefinition>& p : def->Parameters)
+    {
+        Elem e;
+        m->TryFindElement(p->Name, e);
+        ev->elems.push_back(e);
+    }
+    q->post(std::move(ev));
+}
+
+} // namespace rrjl
+
+using namespace rrjl;
+
+extern "C" {
+
+// ---- nodes
+
+rrjl_node* rrjl_node_new(const char* name, size_t name_len)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<RobotRaconteurNode> node = RR_MAKE_SHARED<RobotRaconteurNode>();
+        if (name_len > 0)
+            node->SetNodeName(boost::string_ref(name, name_len));
+        node->SetDynamicServiceFactory(RR_MAKE_SHARED<DynamicStubFactory>());
+        node->Init();
+        // Transports; discovery stays off (no EnableNodeDiscoveryListening, no announce).
+        RR_SHARED_PTR<TcpTransport> tcp = RR_MAKE_SHARED<TcpTransport>(node);
+        node->RegisterTransport(tcp);
+        node->RegisterTransport(RR_MAKE_SHARED<LocalTransport>(node));
+        RR_SHARED_PTR<IntraTransport> intra = RR_MAKE_SHARED<IntraTransport>(node);
+        intra->StartClient();
+        node->RegisterTransport(intra);
+        rrjl_node* n = new rrjl_node();
+        n->node = node;
+        n->tcp = tcp;
+        return n;
+    }
+    RRJL_CATCH(nullptr)
+}
+
+int32_t rrjl_node_set_request_timeout(rrjl_node* n, uint32_t ms)
+{
+    RRJL_TRY
+    {
+        n->node->SetRequestTimeout(ms);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_node_start_tcp_server(rrjl_node* n, int32_t port, int32_t localhost_only)
+{
+    RRJL_TRY
+    {
+        n->tcp->StartServer(port, localhost_only != 0);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_node_register_service_type(rrjl_node* n, const char* def, size_t def_len)
+{
+    RRJL_TRY
+    {
+        n->node->RegisterServiceType(RR_MAKE_SHARED<StubFactory>(str(def, def_len)));
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_node_shutdown(rrjl_node* n)
+{
+    RRJL_TRY
+    {
+        n->node->Shutdown();
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+void rrjl_node_free(rrjl_node* n) { delete n; }
+
+// ---- clients
+
+int32_t rrjl_connect_async(rrjl_node* n, rrjl_queue* qh, const char* url, size_t url_len, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        QueueWeak q = qh->q;
+        n->node->AsyncConnectService(
+            boost::string_ref(url, url_len), "", RR_INTRUSIVE_PTR<RRMap<std::string, RRValue> >(), NULL, "",
+            [q, op_id](const RR_SHARED_PTR<RRObject>& obj, const RRErr& err) {
+                std::unique_ptr<Event> ev(new Event());
+                ev->client_queue = q;
+                RRErr e = err;
+                if (!e)
+                {
+                    ev->client = RR_DYNAMIC_POINTER_CAST<DynamicStub>(obj);
+                    if (!ev->client)
+                        e = RR_MAKE_SHARED<ServiceException>("the connected object is not a dynamic stub");
+                }
+                post_op(q, op_id, std::move(ev), e);
+            },
+            static_cast<int32_t>(n->node->GetRequestTimeout()));
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_disconnect_async(rrjl_client* c, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<DynamicStub> s = live_stub(c);
+        QueueWeak q = c->queue;
+        s->RRGetNode()->AsyncDisconnectService(s, [q, op_id]() { post_op(q, op_id, nullptr, RRErr()); });
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+void rrjl_client_free(rrjl_client* c) { delete c; }
+
+int32_t rrjl_client_type(rrjl_client* c, const char** name, size_t* name_len)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<DynamicStub> s = live_stub(c);
+        *name = s->type_name.data();
+        *name_len = s->type_name.size();
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_member_kind(rrjl_client* c, const char* name, size_t name_len, int32_t* kind)
+{
+    RRJL_TRY
+    {
+        *kind = member_kind(find_member(live_stub(c)->objtype, str(name, name_len)));
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_member_nparams(rrjl_client* c, const char* name, size_t name_len, int32_t* n)
+{
+    RRJL_TRY
+    {
+        const std::vector<RR_SHARED_PTR<TypeDefinition> >* ps =
+            member_params(find_member(live_stub(c)->objtype, str(name, name_len)));
+        if (!ps)
+            throw InvalidArgumentException("member '" + str(name, name_len) + "' has no parameters");
+        *n = static_cast<int32_t>(ps->size());
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_member_type(rrjl_client* c, const char* name, size_t name_len, int32_t which,
+                                rrjl_typeinfo* out)
+{
+    RRJL_TRY
+    {
+        fill_typeinfo(member_type(find_member(live_stub(c)->objtype, str(name, name_len)), which), out);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_get_property_async(rrjl_client* c, const char* name, size_t name_len, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<DynamicStub> s = live_stub(c);
+        std::string n = str(name, name_len);
+        if (!RR_DYNAMIC_POINTER_CAST<PropertyDefinition>(find_member(s->objtype, n)))
+            throw MemberNotFoundException("'" + n + "' is not a property");
+        request_async(s, c->queue, CreateMessageEntry(MessageEntryType_PropertyGetReq, n), "value", op_id);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_set_property_async(rrjl_client* c, const char* name, size_t name_len, const rrjl_elem* value,
+                                       int64_t op_id)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<DynamicStub> s = live_stub(c);
+        std::string n = str(name, name_len);
+        if (!RR_DYNAMIC_POINTER_CAST<PropertyDefinition>(find_member(s->objtype, n)))
+            throw MemberNotFoundException("'" + n + "' is not a property");
+        RR_INTRUSIVE_PTR<MessageEntry> req = CreateMessageEntry(MessageEntryType_PropertySetReq, n);
+        req->AddElement(named_copy("value", value->e));
+        request_async(s, c->queue, req, nullptr, op_id);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_call_function_async(rrjl_client* c, const char* name, size_t name_len,
+                                        const rrjl_elem* const* args, int32_t nargs, int64_t op_id)
+{
+    RRJL_TRY
+    {
+        RR_SHARED_PTR<DynamicStub> s = live_stub(c);
+        std::string n = str(name, name_len);
+        RR_SHARED_PTR<FunctionDefinition> f = RR_DYNAMIC_POINTER_CAST<FunctionDefinition>(find_member(s->objtype, n));
+        if (!f)
+            throw MemberNotFoundException("'" + n + "' is not a function");
+        if (f->IsGenerator())
+            throw InvalidOperationException("generator functions are not supported yet");
+        if (nargs != static_cast<int32_t>(f->Parameters.size()))
+            throw InvalidArgumentException("function '" + n + "' takes " + std::to_string(f->Parameters.size()) +
+                                           " arguments, got " + std::to_string(nargs));
+        RR_INTRUSIVE_PTR<MessageEntry> req = CreateMessageEntry(MessageEntryType_FunctionCallReq, n);
+        for (int32_t i = 0; i < nargs; i++)
+            req->AddElement(named_copy(f->Parameters[i]->Name, args[i]->e));
+        bool is_void = f->ReturnType->Type == DataTypes_void_t;
+        request_async(s, c->queue, req, is_void ? nullptr : "return", op_id);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_client_enable_events(rrjl_client* c, rrjl_queue* q, int64_t listener_id)
+{
+    RRJL_TRY
+    {
+        live_stub(c)->enable_events(q->q, listener_id);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+} // extern "C"

@@ -1,0 +1,4 @@
+{
+  global: rrjl_*;
+  local: *;
+};
