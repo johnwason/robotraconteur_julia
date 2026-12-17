@@ -10,7 +10,7 @@ report is below.
 | 1. Pack and unpack every data type | done | `test/unit/test_pack.jl`: 215 checks, in Julia and through a Julia service over `rr+intra` |
 | 2. Every member type, client and service, plus broadcasters | done (Julia to Julia; C++ peers in M4) | `test/unit/test_members.jl`: every member kind between two nodes over `rr+intra` |
 | 3. Subscriptions, discovery, security, timers, logging, JSON codec | done | `test/unit/test_json_codec.jl` (port of `test_json_codec.py`, pulled types with two nodes), `test_node.jl` (timers, node time, log handler, password auth), `test_subscription.jl` (discovery and subscriptions over `rr+intra`) |
-| 4. Interop and crosscheck tests | not started | |
+| 4. Interop and crosscheck tests | done | `test/interop/test_interop.jl`: the ports of `ServiceTestClient` 1–3 against the C++ `robotraconteur_test_server` (483 checks). `test/crosscheck/test_crosscheck.jl`: the Julia ports of `ServiceTest` 1–3 (`test/support/services`) over TCP, against the C++ programs `robotraconteur_test_service`, `_service2` and `_service3` (all gtest cases pass) and against the Julia client ports (245 checks) |
 | 5. Reynard, packaging, README, CI | not started | |
 
 ### Value mapping (milestone 1)
@@ -122,10 +122,10 @@ None for Phase 2. Risks and open items:
 - **Packaging** is the largest unknown. A registered package would need the native library (static core, Boost,
   OpenSSL) as an artifact, through BinaryBuilder or a prebuilt tarball. For the experimental tier, a `Pkg.build`
   step that runs CMake is the realistic first target.
-- **Pod and namedarray memories** raise "not supported yet", as in Lua: the core's typed pod memory classes
-  need generated types.
-- **Service pipes** send to every connected endpoint with no backlog limit (no `PipeBroadcaster` flow control),
-  and receive from any endpoint. A slow client can make the core queue packets for it.
+- **Pod and namedarray memories** are served and read natively as raw bytes (`native/src/memory.cpp`),
+  with element sizes estimated as RobotRaconteurGen does.
+- **Service pipes and wires** have modes: all endpoints together (`ServicePipe`), per connection
+  (`PipeServer`, `WireServer`), and broadcasters (`PipeBroadcaster` with a backlog, `WireBroadcaster`).
 - **Callbacks to clients** go to the endpoint of the current request (`current_endpoint()`) or one given
   explicitly; the service has no list of connected clients yet (needs a service listener).
 - **Discovery** is tested only over `rr+intra`, whose discovery stays in the process. TCP and local discovery
@@ -135,8 +135,8 @@ None for Phase 2. Risks and open items:
 - **Request teardown:** a request dropped after its node shut down is answered from its destructor, through a
   stale endpoint. The shutdown test passes this path, but it has not run under sanitizers. Add ASan and TSan in
   Phase 2, as Lua does.
-- **No C++ client against a Julia service yet.** The crosscheck clients need the full `ServiceTest` port (Phase 2
-  milestone 4).
+- **Objrefs are a native registry (D5)**, so a service cannot create indexed objrefs on first request. The test
+  services register the indexes the client tests use.
 - **The library path** (`librrjl`) is a `const` computed when the module is loaded, so precompilation bakes it in.
   Packaging must settle this.
 
@@ -164,14 +164,39 @@ None for Phase 2. Risks and open items:
 - 2026-12-16: service handlers and event listeners each run in their own task, not in the drainer. This allows
   blocking RR calls inside handlers. It is a deliberate improvement over Lua, which forbids them.
 
+- 2026-12-17: a client monitor lock is held on a dedicated thread per lock. The core's
+  `ClientContext::MonitorEnter` locks the stub's `RRMutex`, and `MonitorExit` must run on the thread that entered.
+- 2026-12-17: service monitor locks are native (`HostMonitorObject`, a mutex and condition) and opt-in per object
+  (`ServiceObject(...; monitor_lockable = true)`). The core finds the interface with a `dynamic_cast`, and the C++
+  test `MonitorEnterFailureReleasesStubLock` needs `testroot` not to be lockable while `sub1` is.
+- 2026-12-17: `HostSkel` overrides `IsRequestNoLock` from the member modifiers, as SWIG's `WrappedServiceSkel`
+  does (the base returns false, so `[nolock]` members failed under an object lock).
+- 2026-12-17: setting a wire or pipe listener posts a notification at once if a value or packets are already
+  waiting. A service connection's first packet arrives before Julia sees the connection, so without it the C++
+  `TestPipes` received nothing and `TestWires` hung.
+- 2026-12-17: a service generator remembers a Close or Abort: a later Next raises StopIteration or
+  OperationAborted (C++ `GeneratorsTest`). An impl may define `RobotRaconteur.abort`.
+- 2026-12-17: struct constants are written as type "struct" in the parsed definitions, instead of being resolved
+  (they made every `TestService3` client fail with "could not resolve named type struct").
+
 ## Next
 
-- Phase 2 milestone 4: port `ServiceTestClient` 1–3 as interop tests against the C++ test server, and serve
-  `ServiceTest` 1–3 from Julia for the C++ crosscheck clients.
-- Cross-language checks of the pod, namedarray and varvalue wire formats against the C++ test server come in
-  milestone 4 (`TestService3`).
+- Phase 2 milestone 5: the Reynard example, packaging (`Project.toml`, the native library as a build step), a
+  README with the experimental warning and known limits, and Linux CI.
 
 ## Session log
+
+### 2026-12-17 (session 1, continued): Phase 2 milestone 4
+- Interop: the ports of `ServiceTestClient` 1–3 (`test/support/clienttests`) against the C++ test server. Added
+  for them: object and monitor locks, service attributes, `get_constants`, pod and namedarray memories, error
+  sub names and params.
+- Crosscheck: ports of `ServiceTest` 1–3 (`test/support/services`), with service wire and pipe connection
+  modes, `PipeBroadcaster`, packet acks, service attributes, the service-side object lock, monitor-lockable
+  objects and nolock members.
+- Verified: `scripts/podman.sh test test/crosscheck/test_crosscheck.jl` passed at 1 and 4 threads (245 checks
+  each, the three C++ programs green); `test_interop.jl` 483 checks at 1 and 4 threads;
+  `test_stream_modes.jl` 10 checks at 1 and 4 threads. Full suite `scripts/podman.sh test`: 22 passed, 0 failed
+  (11 files, 1 and 4 threads).
 
 ### 2026-12-16 (session 1, continued): Phase 2 milestone 3
 - JSON codec (`JsonCodec`, options as properties, pulled service types), timers (coalesced, a tick is skipped
