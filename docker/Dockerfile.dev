@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+# Dev/build image for the Robot Raconteur Julia bindings (Linux x86_64).
+# Builds and tests run in this image with --network=none; only building the
+# image itself needs the network (apt packages and the Julia tarball).
+FROM docker.io/library/ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN rm -f /etc/apt/apt.conf.d/docker-clean \
+ && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+
+# Retried: the Ubuntu mirrors can drop a package version between the index
+# download and the package download (404), which a fresh update fixes.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    for i in 1 2 3; do \
+      apt-get update \
+      && apt-get install -y --no-install-recommends \
+        cmake ninja-build g++ ccache swig curl ca-certificates \
+        libboost-all-dev libssl-dev libdbus-1-dev libbluetooth-dev libusb-1.0-0-dev \
+        libgtest-dev git make python3 binutils file pkg-config gdb \
+      && exit 0; \
+      sleep 20; \
+    done; exit 1
+
+# Julia, official binary tarball, pinned with its sha256 (scripts/pins.sh).
+ARG JULIA_VERSION
+ARG JULIA_SHA256
+ARG JULIA_URL
+RUN curl -fsSL -o /tmp/julia.tar.gz "$JULIA_URL" \
+ && echo "$JULIA_SHA256  /tmp/julia.tar.gz" | sha256sum -c - \
+ && mkdir -p /opt/julia \
+ && tar -xzf /tmp/julia.tar.gz -C /opt/julia --strip-components=1 \
+ && rm /tmp/julia.tar.gz \
+ && ln -s /opt/julia/bin/julia /usr/local/bin/julia \
+ && julia --version
+
+ENV CCACHE_DIR=/cache/ccache
+# Depot in the writable cache volume; Pkg never reaches the network in the build container.
+ENV JULIA_DEPOT_PATH=/cache/julia-depot:/opt/julia/share/julia
+ENV JULIA_PKG_OFFLINE=true
+
+WORKDIR /work/robotraconteur_julia
