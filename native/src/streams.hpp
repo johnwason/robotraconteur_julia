@@ -23,7 +23,11 @@ enum StreamCode
     STREAM_WIRE_VALUE = 1,
     STREAM_WIRE_CLOSED = 2,
     STREAM_PIPE_PACKET = 3,
-    STREAM_PIPE_CLOSED = 4
+    STREAM_PIPE_CLOSED = 4,
+    // codes 5 and 6 are generators and timers
+    STREAM_WIRE_CONNECTED = 7, // a client connected a service wire (connections mode): the event has its handle
+    STREAM_PIPE_CONNECTED = 8, // a client connected a service pipe endpoint (connections mode): the event has its handle
+    STREAM_PIPE_ACK = 9        // a packet ack: member = the packet number
 };
 
 // Post an RRJL_EV_STREAM event (coalesced if c is set). Never throws.
@@ -36,7 +40,7 @@ void post_stream(const QueueWeak& q, const std::shared_ptr<Coalescer>& c, int64_
 struct WireMember
 {
     WireMember(const std::string& n, const QueueWeak& q, int64_t id) : name(n), queue(q), service_id(id) {}
-    void use(int32_t mode); // 1 broadcaster, 2 receiver
+    void use(int32_t mode); // 1 broadcaster, 2 receiver, 3 connections (each handed to the host)
     void attach(const RR_SHARED_PTR<RR::WireServer<Elem> >& server);
     void set_out_value(const Elem& v);
     bool try_in_value(Elem& v, RR::TimeSpec& ts);
@@ -60,11 +64,14 @@ struct WireMember
     std::shared_ptr<Coalescer> notify_ = std::make_shared<Coalescer>();
 };
 
-// A pipe of a host object: the connected endpoints. send() goes to all of them; received
-// packets stay in each endpoint until the host takes them.
+// A pipe of a host object. Modes: 1 (the default) the connected endpoints together: send()
+// goes to all of them, and received packets stay in each endpoint until the host takes them;
+// 2 connections: each endpoint is handed to the host; 3 a PipeBroadcaster (send() to all, with
+// an optional backlog limit; received packets are dropped).
 struct PipeMember : public std::enable_shared_from_this<PipeMember>
 {
     PipeMember(const std::string& n, const QueueWeak& q, int64_t id) : name(n), queue(q), service_id(id) {}
+    void use(int32_t mode, int32_t backlog);
     void attach(const RR_SHARED_PTR<RR::PipeServer<Elem> >& server);
     int32_t send(const Elem& v);
     Elem receive();
@@ -76,10 +83,15 @@ struct PipeMember : public std::enable_shared_from_this<PipeMember>
     int64_t service_id;
 
   private:
+    void configure(); // with m_ held
     void connected(const RR_SHARED_PTR<RR::PipeEndpoint<Elem> >& ep);
     std::vector<RR_SHARED_PTR<RR::PipeEndpoint<Elem> > > live();
     boost::mutex m_;
+    int32_t mode_ = 1;
+    int32_t backlog_ = -1;
+    bool configured_ = false;
     RR_SHARED_PTR<RR::PipeServer<Elem> > server_;
+    RR_SHARED_PTR<RR::PipeBroadcaster<Elem> > bcast_;
     std::vector<RR_WEAK_PTR<RR::PipeEndpoint<Elem> > > endpoints_;
     std::shared_ptr<Coalescer> notify_ = std::make_shared<Coalescer>();
 };

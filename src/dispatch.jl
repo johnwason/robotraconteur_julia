@@ -15,6 +15,9 @@ const STREAM_WIRE_VALUE = 1
 const STREAM_WIRE_CLOSED = 2
 const STREAM_PIPE_PACKET = 3
 const STREAM_PIPE_CLOSED = 4
+const STREAM_WIRE_CONNECTED = 7
+const STREAM_PIPE_CONNECTED = 8
+const STREAM_PIPE_ACK = 9
 
 """Result of an async op, extracted from its queue event by the drainer."""
 struct OpResult
@@ -200,8 +203,13 @@ function handle_event(d::Dispatcher, ev::Ptr{Cvoid})
             t = get(d.listeners, id, nothing)
             t === nothing ? get(d.services, id, nothing) : t
         end
-        target === nothing || handle_stream(target, event_member(ev),
-                                            @ccall librrjl.rrjl_event_value(ev::Ptr{Cvoid})::Int64)
+        code = @ccall librrjl.rrjl_event_value(ev::Ptr{Cvoid})::Int64
+        if code == STREAM_WIRE_CONNECTED || code == STREAM_PIPE_CONNECTED
+            handle = @ccall librrjl.rrjl_event_take_handle(ev::Ptr{Cvoid})::Ptr{Cvoid}
+            handle == C_NULL || handle_connected(target, event_member(ev), code, handle)
+        else
+            target === nothing || handle_stream(target, event_member(ev), code)
+        end
     end
     return
 end

@@ -108,6 +108,9 @@ enum
     RRJL_STREAM_PIPE_CLOSED = 4,
     RRJL_STREAM_GENERATOR_RELEASED = 5,
     RRJL_STREAM_TIMER = 6,           /* a timer tick (coalesced) */
+    RRJL_STREAM_WIRE_CONNECTED = 7,  /* a service wire in connections mode: an rrjl_wire_connection* handle */
+    RRJL_STREAM_PIPE_CONNECTED = 8,  /* a service pipe in connections mode: an rrjl_pipe_endpoint* handle */
+    RRJL_STREAM_PIPE_ACK = 9,        /* a pipe packet ack; member = the packet number */
     RRJL_STREAM_SUB_CONNECTED = 10,  /* member = node id \t service name */
     RRJL_STREAM_SUB_DISCONNECTED = 11,
     RRJL_STREAM_SUB_CONNECT_FAILED = 12, /* member = node id \t service name \t error */
@@ -287,6 +290,8 @@ RRJL_API int32_t rrjl_pipeep_receive(rrjl_pipe_endpoint* p, rrjl_elem** out);
 RRJL_API int32_t rrjl_pipeep_available(rrjl_pipe_endpoint* p, int64_t* n);
 RRJL_API int32_t rrjl_pipeep_index(rrjl_pipe_endpoint* p);
 RRJL_API int32_t rrjl_pipeep_set_listener(rrjl_pipe_endpoint* p, rrjl_queue* q, int64_t id);
+/* Ask the peer to ack each packet sent (RRJL_STREAM_PIPE_ACK events to the listener). */
+RRJL_API int32_t rrjl_pipeep_set_request_ack(rrjl_pipe_endpoint* p, int32_t ack);
 RRJL_API int32_t rrjl_pipeep_close_async(rrjl_pipe_endpoint* p, rrjl_queue* q, int64_t op_id);
 RRJL_API void rrjl_pipeep_free(rrjl_pipe_endpoint* p);
 
@@ -318,7 +323,12 @@ RRJL_API int32_t rrjl_object_callback_call_async(rrjl_object* o, rrjl_queue* q, 
                                                  int64_t op_id);
 /* Wire mode: 1 broadcaster (rrjl_object_wire_set_out_value), 2 unicast receiver (rrjl_object_wire_in_value,
  * with RRJL_EV_STREAM events). Set once, before or after the object is served. */
+/* mode 1 broadcaster, 2 unicast receiver, 3 connections (each posted as RRJL_STREAM_WIRE_CONNECTED). */
 RRJL_API int32_t rrjl_object_wire_mode(rrjl_object* o, const char* name, size_t name_len, int32_t mode);
+/* mode 1 (default) all endpoints together, 2 connections (RRJL_STREAM_PIPE_CONNECTED), 3 broadcaster with
+ * backlog (-1: none). Set it before clients connect. */
+RRJL_API int32_t rrjl_object_pipe_mode(rrjl_object* o, const char* name, size_t name_len, int32_t mode,
+                                       int32_t backlog);
 RRJL_API int32_t rrjl_object_wire_set_out_value(rrjl_object* o, const char* name, size_t name_len,
                                                 const rrjl_elem* value);
 RRJL_API int32_t rrjl_object_wire_in_value(rrjl_object* o, const char* name, size_t name_len, rrjl_elem** out,

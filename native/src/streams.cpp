@@ -45,6 +45,27 @@ void post_stream(const QueueWeak& qw, const std::shared_ptr<Coalescer>& c, int64
     {}
 }
 
+template <typename H>
+void post_connected(const QueueWeak& qw, int64_t id, const std::string& member, int64_t code, H* h)
+{
+    std::unique_ptr<H> owned(h);
+    try
+    {
+        QueuePtr q = qw.lock();
+        if (!q)
+            return;
+        std::unique_ptr<Event> ev(new Event());
+        ev->kind = RRJL_EV_STREAM;
+        ev->id = id;
+        ev->member = member;
+        ev->value = code;
+        ev->set_handle(owned.release());
+        q->post(std::move(ev));
+    }
+    catch (...)
+    {}
+}
+
 namespace
 {
 void time_out(const TimeSpec& ts, int64_t* sec, int32_t* nsec)
@@ -190,12 +211,12 @@ void WireMember::use(int32_t mode)
     if (mode_ != 0)
         throw InvalidOperationException("wire '" + name + "' is already a " +
                                         std::string(mode_ == 1 ? "broadcaster" : "receiver"));
-    if (mode != 1 && mode != 2)
+    if (mode != 1 && mode != 2 && mode != 3)
         throw InvalidArgumentException("invalid wire mode");
     mode_ = mode;
     if (mode == 1)
         bcast_ = RR_MAKE_SHARED<WireBroadcaster<Elem> >();
-    else
+    else if (mode == 2)
         recv_ = RR_MAKE_SHARED<WireUnicastReceiver<Elem> >();
     if (server_)
     {
@@ -228,6 +249,16 @@ void WireMember::attach_now()
             bcast_->SetOutValueLifespan(lifespan_);
         if (pending_)
             bcast_->SetOutValue(pending_);
+    }
+    else if (mode_ == 3)
+    {
+        attached_ = true;
+        QueueWeak q = queue;
+        int64_t id = service_id;
+        std::string n = name;
+        server_->SetWireConnectCallback([q, id, n](const RR_SHARED_PTR<WireConnection<Elem> >& conn) {
+            post_connected(q, id, n, STREAM_WIRE_CONNECTED, new rrjl_wire_connection{conn});
+        });
     }
     else if (recv_)
     {
@@ -284,12 +315,59 @@ void WireMember::shutdown()
 
 // ---- PipeMember
 
+void PipeMember::use(int32_t mode, int32_t backlog)
+{
+    if (mode < 1 || mode > 3)
+        throw InvalidArgumentException("invalid pipe mode");
+    boost::mutex::scoped_lock lock(m_);
+    if (configured_ && mode != mode_)
+    {
+        // The default mode is set when the object is registered: it may change until an
+        // endpoint connects.
+        if (mode_ != 1 || !endpoints_.empty())
+            throw InvalidOperationException("pipe '" + name + "' is already served in another mode");
+        configured_ = false;
+    }
+    mode_ = mode;
+    backlog_ = backlog;
+    if (server_)
+        configure();
+}
+
 void PipeMember::attach(const RR_SHARED_PTR<PipeServer<Elem> >& server)
 {
     boost::mutex::scoped_lock lock(m_);
     if (server_)
         return;
     server_ = server;
+    configure();
+}
+
+void PipeMember::configure()
+{
+    if (configured_)
+    {
+        if (bcast_)
+            bcast_->SetMaxBacklog(backlog_);
+        return;
+    }
+    configured_ = true;
+    if (mode_ == 3)
+    {
+        bcast_ = RR_MAKE_SHARED<PipeBroadcaster<Elem> >();
+        bcast_->Init(server_, backlog_);
+        return;
+    }
+    if (mode_ == 2)
+    {
+        QueueWeak q = queue;
+        int64_t id = service_id;
+        std::string n = name;
+        server_->SetPipeConnectCallback([q, id, n](const RR_SHARED_PTR<PipeEndpoint<Elem> >& ep) {
+            post_connected(q, id, n, STREAM_PIPE_CONNECTED, new rrjl_pipe_endpoint{ep});
+        });
+        return;
+    }
     std::weak_ptr<PipeMember> self = shared_from_this();
     server_->SetPipeConnectCallback([self](const RR_SHARED_PTR<PipeEndpoint<Elem> >& ep) {
         if (std::shared_ptr<PipeMember> p = self.lock())
@@ -326,6 +404,19 @@ std::vector<RR_SHARED_PTR<PipeEndpoint<Elem> > > PipeMember::live()
 
 int32_t PipeMember::send(const Elem& v)
 {
+    RR_SHARED_PTR<PipeBroadcaster<Elem> > b;
+    {
+        boost::mutex::scoped_lock lock(m_);
+        if (mode_ == 2)
+            throw InvalidOperationException("pipe '" + name + "' hands its endpoints to the service: send on them");
+        b = bcast_;
+    }
+    if (b)
+    {
+        int32_t count = static_cast<int32_t>(b->GetActivePipeEndpointCount());
+        b->AsyncSendPacket(v, []() {});
+        return count;
+    }
     int32_t n = 0;
     for (const RR_SHARED_PTR<PipeEndpoint<Elem> >& e : live())
     {
@@ -713,6 +804,29 @@ int32_t rrjl_pipeep_set_listener(rrjl_pipe_endpoint* p, rrjl_queue* qh, int64_t 
             [q, co, id](const RR_SHARED_PTR<PipeEndpoint<Elem> >&) { post_stream(q, co, id, "", STREAM_PIPE_PACKET); });
         ep->SetPipeEndpointClosedCallback(
             [q, id](const RR_SHARED_PTR<PipeEndpoint<Elem> >&) { post_stream(q, nullptr, id, "", STREAM_PIPE_CLOSED); });
+        ep->PacketAckReceivedEvent.connect([q, id](const RR_SHARED_PTR<PipeEndpoint<Elem> >&, uint32_t packetnum) {
+            post_stream(q, nullptr, id, std::to_string(packetnum), STREAM_PIPE_ACK);
+        });
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_pipeep_set_request_ack(rrjl_pipe_endpoint* p, int32_t ack)
+{
+    RRJL_TRY
+    {
+        live(p)->SetRequestPacketAck(ack != 0);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_object_pipe_mode(rrjl_object* o, const char* name, size_t name_len, int32_t mode, int32_t backlog)
+{
+    RRJL_TRY
+    {
+        o->obj->pipe(str(name, name_len))->use(mode, backlog);
         return 0;
     }
     RRJL_CATCH(-1)

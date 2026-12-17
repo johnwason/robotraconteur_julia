@@ -43,7 +43,9 @@ end
 
 mutable struct WireConnection
     ptr::Ptr{Cvoid}
-    client::Client
+    owner::Any            # the Client, or the ServiceObject for a service-side connection (kept alive)
+    node::Node
+    types::Any            # the TypeContext the member's type resolves in
     member::MemberDef
     listener_id::Int64
     value_listeners::Vector{Any}
@@ -57,7 +59,11 @@ function connect_wire(c::Client, name::AbstractString)
     res = run_op(c.node) do id
         @ccall librrjl.rrjl_wire_connect_async(live(c)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t, id::Int64)::Int32
     end
-    w = WireConnection(res.handle, c, m, 0, Any[], Any[])
+    wire_connection(res.handle, c, c.node, c.types, m)
+end
+
+function wire_connection(ptr, owner, node, types, m)
+    w = WireConnection(ptr, owner, node, types, m, 0, Any[], Any[])
     finalizer(w) do x
         x.ptr == C_NULL || @ccall librrjl.rrjl_wireconn_free(x.ptr::Ptr{Cvoid})::Cvoid
     end
@@ -72,14 +78,14 @@ end
 function try_in_value(w::WireConnection)
     r = take_value((o, s, n) -> @ccall librrjl.rrjl_wireconn_in_value(live(w)::Ptr{Cvoid}, o::Ptr{Ptr{Cvoid}},
                                                                      s::Ptr{Int64}, n::Ptr{Int32})::Int32)
-    r === nothing ? nothing : (unpack(r[1], w.member.type, w.client.types), TimeSpec(r[2]))
+    r === nothing ? nothing : (unpack(r[1], w.member.type, w.types), TimeSpec(r[2]))
 end
 
 """The latest value sent and its timestamp, or `nothing` if none is valid."""
 function try_out_value(w::WireConnection)
     r = take_value((o, s, n) -> @ccall librrjl.rrjl_wireconn_out_value(live(w)::Ptr{Cvoid}, o::Ptr{Ptr{Cvoid}},
                                                                       s::Ptr{Int64}, n::Ptr{Int32})::Int32)
-    r === nothing ? nothing : (unpack(r[1], w.member.type, w.client.types), TimeSpec(r[2]))
+    r === nothing ? nothing : (unpack(r[1], w.member.type, w.types), TimeSpec(r[2]))
 end
 
 function value_or_throw(r, what)
@@ -94,7 +100,7 @@ out_value(w::WireConnection) = value_or_throw(try_out_value(w), "out")
 
 """Send a new value on the wire."""
 function set_out_value(w::WireConnection, v)
-    e = pack_value(v, w.member.type, w.client.types)
+    e = pack_value(v, w.member.type, w.types)
     GC.@preserve e check(@ccall librrjl.rrjl_wireconn_set_out_value(live(w)::Ptr{Cvoid}, e.ptr::Ptr{Cvoid})::Int32)
     return
 end
@@ -106,7 +112,7 @@ end
 
 function ensure_listener(w::WireConnection)
     w.listener_id != 0 && return
-    d = w.client.node.d
+    d = w.node.d
     w.listener_id = register_listener(d, w)
     check(@ccall librrjl.rrjl_wireconn_set_listener(live(w)::Ptr{Cvoid}, d.q::Ptr{Cvoid}, w.listener_id::Int64)::Int32)
 end
@@ -140,10 +146,10 @@ end
 
 function Base.close(w::WireConnection)
     w.ptr == C_NULL && return
-    d = w.client.node.d
-    if !w.client.node.shut
+    d = w.node.d
+    if !w.node.shut
         try
-            run_op(w.client.node) do id
+            run_op(w.node) do id
                 @ccall librrjl.rrjl_wireconn_close_async(w.ptr::Ptr{Cvoid}, d.q::Ptr{Cvoid}, id::Int64)::Int32
             end
         catch e
@@ -186,11 +192,14 @@ end
 
 mutable struct PipeEndpoint
     ptr::Ptr{Cvoid}
-    client::Client
+    owner::Any            # the Client, or the ServiceObject for a service-side endpoint (kept alive)
+    node::Node
+    types::Any
     member::MemberDef
     listener_id::Int64
     packet_listeners::Vector{Any}
     close_listeners::Vector{Any}
+    ack_listeners::Vector{Any}
 end
 
 """Connect to pipe `name` of a client (`index` -1: any free index)."""
@@ -201,7 +210,11 @@ function connect_pipe(c::Client, name::AbstractString; index::Integer = -1)
         @ccall librrjl.rrjl_pipe_connect_async(live(c)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t,
                                                Int32(index)::Int32, id::Int64)::Int32
     end
-    p = PipeEndpoint(res.handle, c, m, 0, Any[], Any[])
+    pipe_endpoint(res.handle, c, c.node, c.types, m)
+end
+
+function pipe_endpoint(ptr, owner, node, types, m)
+    p = PipeEndpoint(ptr, owner, node, types, m, 0, Any[], Any[], Any[])
     finalizer(p) do x
         x.ptr == C_NULL || @ccall librrjl.rrjl_pipeep_free(x.ptr::Ptr{Cvoid})::Cvoid
     end
@@ -216,9 +229,9 @@ endpoint_index(p::PipeEndpoint) = Int(@ccall librrjl.rrjl_pipeep_index(live(p)::
 
 """Send a packet; returns its packet number once the core has sent it."""
 function send_packet(p::PipeEndpoint, v)
-    e = pack_value(v, p.member.type, p.client.types)
-    d = p.client.node.d
-    res = run_op(p.client.node) do id
+    e = pack_value(v, p.member.type, p.types)
+    d = p.node.d
+    res = run_op(p.node) do id
         GC.@preserve e @ccall librrjl.rrjl_pipeep_send_async(live(p)::Ptr{Cvoid}, d.q::Ptr{Cvoid}, e.ptr::Ptr{Cvoid},
                                                              id::Int64)::Int32
     end
@@ -228,7 +241,7 @@ end
 """The next received packet, or `nothing` if none is waiting."""
 function try_receive_packet(p::PipeEndpoint)
     e = take_elem(o -> @ccall librrjl.rrjl_pipeep_receive(live(p)::Ptr{Cvoid}, o::Ptr{Ptr{Cvoid}})::Int32)
-    e === nothing ? nothing : Some(unpack(e, p.member.type, p.client.types))
+    e === nothing ? nothing : Some(unpack(e, p.member.type, p.types))
 end
 
 """The next received packet; throws if none is waiting."""
@@ -247,7 +260,7 @@ end
 
 function ensure_listener(p::PipeEndpoint)
     p.listener_id != 0 && return
-    d = p.client.node.d
+    d = p.node.d
     p.listener_id = register_listener(d, p)
     check(@ccall librrjl.rrjl_pipeep_set_listener(live(p)::Ptr{Cvoid}, d.q::Ptr{Cvoid}, p.listener_id::Int64)::Int32)
 end
@@ -266,17 +279,30 @@ function add_close_listener(f, p::PipeEndpoint)
     f
 end
 
-function handle_stream(p::PipeEndpoint, ::String, code::Int64)
+function handle_stream(p::PipeEndpoint, text::String, code::Int64)
     code == STREAM_PIPE_PACKET && run_listeners(p.packet_listeners, p)
     code == STREAM_PIPE_CLOSED && run_listeners(p.close_listeners, p)
+    code == STREAM_PIPE_ACK && run_listeners(p.ack_listeners, p, parse(Int, text))
+end
+
+"""Ask the peer to ack each packet sent; acks go to `add_ack_listener`."""
+function set_request_packet_ack(p::PipeEndpoint, ack::Bool)
+    check(@ccall librrjl.rrjl_pipeep_set_request_ack(live(p)::Ptr{Cvoid}, Int32(ack)::Int32)::Int32)
+end
+
+"""Call `f(p, packetnum)` when the peer acks a packet (see `set_request_packet_ack`)."""
+function add_ack_listener(f, p::PipeEndpoint)
+    push!(p.ack_listeners, f)
+    ensure_listener(p)
+    f
 end
 
 function Base.close(p::PipeEndpoint)
     p.ptr == C_NULL && return
-    d = p.client.node.d
-    if !p.client.node.shut
+    d = p.node.d
+    if !p.node.shut
         try
-            run_op(p.client.node) do id
+            run_op(p.node) do id
                 @ccall librrjl.rrjl_pipeep_close_async(p.ptr::Ptr{Cvoid}, d.q::Ptr{Cvoid}, id::Int64)::Int32
             end
         catch e
@@ -314,7 +340,40 @@ struct ServicePipe
     listeners::Vector{Any}
 end
 
-function stream_member(o, name, kind, T, mode)
+"""
+Wire `name` of a service object in connections mode: each client connection is a
+`WireConnection`, passed to the listeners added with `add_connect_listener`.
+"""
+struct WireServer
+    obj::ServiceObject
+    name::String
+    member::MemberDef
+    listeners::Vector{Any}
+end
+
+"""
+Pipe `name` of a service object in connections mode: each client endpoint is a `PipeEndpoint`,
+passed to the listeners added with `add_connect_listener`.
+"""
+struct PipeServer
+    obj::ServiceObject
+    name::String
+    member::MemberDef
+    listeners::Vector{Any}
+end
+
+"""
+The broadcaster of pipe `name` of a service object: `send_packet` goes to every connected
+endpoint. With `maximum_backlog` >= 0, an endpoint with that many packets unacked is skipped.
+"""
+struct PipeBroadcaster
+    obj::ServiceObject
+    name::String
+    member::MemberDef
+    listeners::Vector{Any}
+end
+
+function stream_member(o, name, kind, T, mode; backlog::Integer = -1)
     o = root_object(o)
     n = String(name)
     m = smember(o, n, kind)
@@ -323,8 +382,13 @@ function stream_member(o, name, kind, T, mode)
         existing isa T || throw(RRError("RobotRaconteur.InvalidOperation", "$kind '$n' is already a $(typeof(existing))"))
         return existing
     end
-    mode == 0 || check(@ccall librrjl.rrjl_object_wire_mode(live(o)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t,
-                                                            Int32(mode)::Int32)::Int32)
+    if kind === :wire
+        mode == 0 || check(@ccall librrjl.rrjl_object_wire_mode(live(o)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t,
+                                                                Int32(mode)::Int32)::Int32)
+    else
+        mode == 0 || check(@ccall librrjl.rrjl_object_pipe_mode(live(o)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t,
+                                                                Int32(mode)::Int32, Int32(backlog)::Int32)::Int32)
+    end
     x = T === WireBroadcaster ? T(o, n, m) : T(o, n, m, Any[])
     o.streams[n] = x
     x
@@ -335,6 +399,26 @@ WireBroadcaster(o::Union{Service,ServiceObject}, name::AbstractString) =
 WireUnicastReceiver(o::Union{Service,ServiceObject}, name::AbstractString) =
     stream_member(o, name, :wire, WireUnicastReceiver, 2)
 ServicePipe(o::Union{Service,ServiceObject}, name::AbstractString) = stream_member(o, name, :pipe, ServicePipe, 0)
+WireServer(o::Union{Service,ServiceObject}, name::AbstractString) = stream_member(o, name, :wire, WireServer, 3)
+PipeServer(o::Union{Service,ServiceObject}, name::AbstractString) = stream_member(o, name, :pipe, PipeServer, 2)
+PipeBroadcaster(o::Union{Service,ServiceObject}, name::AbstractString; maximum_backlog::Integer = -1) =
+    stream_member(o, name, :pipe, PipeBroadcaster, 3; backlog = maximum_backlog)
+
+"""Call `f(conn)` with each new client connection (a `WireConnection` or `PipeEndpoint`)."""
+function add_connect_listener(f, s::Union{WireServer,PipeServer})
+    push!(s.listeners, f)
+    f
+end
+
+"""Send a packet to every connected endpoint; returns how many were connected."""
+function send_packet(b::PipeBroadcaster, v)
+    e = pack_value(v, b.member.type, b.obj.node.types)
+    sent = Ref{Int32}(0)
+    GC.@preserve e check(@ccall librrjl.rrjl_object_pipe_send(live(b.obj)::Ptr{Cvoid}, b.name::Cstring,
+                                                             sizeof(b.name)::Csize_t, e.ptr::Ptr{Cvoid},
+                                                             sent::Ptr{Int32})::Int32)
+    Int(sent[])
+end
 
 function set_out_value(b::WireBroadcaster, v)
     e = pack_value(v, b.member.type, b.obj.node.types)
@@ -396,6 +480,21 @@ function add_packet_listener(f, p::ServicePipe)
     push!(p.listeners, f)
     f
 end
+
+# A new connection to a service wire or pipe in connections mode.
+function handle_connected(o::ServiceObject, member::String, code::Int64, handle::Ptr{Cvoid})
+    x = get(o.streams, member, nothing)
+    if code == STREAM_WIRE_CONNECTED
+        w = wire_connection(handle, o, o.node, o.node.types, smember(o, member, :wire))
+        x isa WireServer ? run_listeners(x.listeners, w) : close(w)
+    else
+        p = pipe_endpoint(handle, o, o.node, o.node.types, smember(o, member, :pipe))
+        x isa PipeServer ? run_listeners(x.listeners, p) : close(p)
+    end
+end
+handle_connected(_, ::String, code::Int64, handle::Ptr{Cvoid}) =
+    code == STREAM_WIRE_CONNECTED ? @ccall(librrjl.rrjl_wireconn_free(handle::Ptr{Cvoid})::Cvoid) :
+                                    @ccall(librrjl.rrjl_pipeep_free(handle::Ptr{Cvoid})::Cvoid)
 
 # A service object's stream notification: member names the wire or pipe.
 function handle_stream(o::ServiceObject, member::String, code::Int64)

@@ -15,6 +15,7 @@ export RRError, Node, Client, Service, connect_service, disconnect, get_property
        ServiceObject, set_objref, get_objref, send_event, set_callback, call_callback, current_endpoint,
        # wires and pipes
        TimeSpec, WireConnection, PipeEndpoint, WireBroadcaster, WireUnicastReceiver, ServicePipe,
+       WireServer, PipeServer, PipeBroadcaster, add_connect_listener, set_request_packet_ack, add_ack_listener,
        connect_wire, connect_pipe, in_value, out_value, try_in_value, try_out_value, set_out_value, set_lifespan,
        add_value_listener, add_close_listener, add_packet_listener, peek_in_value, peek_out_value,
        poke_out_value, send_packet, receive_packet, try_receive_packet, available, endpoint_index,
