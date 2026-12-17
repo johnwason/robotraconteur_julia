@@ -58,6 +58,7 @@ The reasons are recorded so that later sessions do not reopen these decisions wi
 | D7 | Dynamic API: types come from robdefs at runtime. Structs, pods and namedarrays become a generic value with `getproperty` access, not runtime `struct` types. | `@eval` and world age would force `invokelatest`. |
 | D8 | `T[*]` maps to `Array{T,N}` with no transpose (both are column-major), copied with one `memcpy`. | Julia arrays are native and column-major. |
 | D9 | Julia does the packing and unpacking. Native code exposes `MessageElement` handles with typed accessors, and the member type information from the service definition. | Keeps the C API small and value-agnostic, as the Python, Ruby and Go packers are. |
+| D11 | The drainer runs `drain` through `Base.invokelatest` once per wake, and yields every `DRAIN_BATCH` (256) events. Service handlers and event listeners each run in their own task, so they may make blocking RR calls. | Without `invokelatest`, the drainer fails with "method too new" on user callbacks. Without yields, a busy producer starves its thread. Both seen in the Phase 1 spike (`PROGRESS.md`). |
 | D10 | C API conventions: opaque handles freed by Julia finalizers or explicit `close`. An `Int32` status, with the error name and message from `rrjl_last_error`. UTF-8 strings as pointer and length in both directions. | Plain C ABI, with no C++ exceptions across the boundary. |
 
 ## Milestones
