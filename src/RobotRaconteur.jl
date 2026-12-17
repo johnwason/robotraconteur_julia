@@ -21,7 +21,9 @@ export RRError, Node, Client, Service, connect_service, disconnect, get_property
        # memories
        Memory, get_memory, set_memory, read_memory, write_memory,
        # generators
-       RRGenerator, StopIteration, call_generator, next_value, try_next, abort
+       RRGenerator, StopIteration, call_generator, next_value, try_next, abort,
+       # JSON
+       JsonCodec, encode_value, decode_value, encode_document, decode_document, add_service_definition
 
 # The native library. RRJL_LIB overrides the development build's location.
 const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))
@@ -61,5 +63,6 @@ include("service.jl")
 include("streams.jl")
 include("memory.jl")
 include("generators.jl")
+include("json.jl")
 
 end

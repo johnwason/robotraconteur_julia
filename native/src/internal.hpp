@@ -131,6 +131,14 @@ inline Elem named_copy(const std::string& name, const Elem& src)
     return e;
 }
 
+// The tab-separated dump of a service definition (defs.cpp), named types resolved through defs,
+// then node and client.
+std::string dump_service_def(const RR_SHARED_PTR<RR::ServiceDefinition>& def,
+                             const RR_SHARED_PTR<RR::RobotRaconteurNode>& node, const RR_SHARED_PTR<RR::RRObject>& client,
+                             const std::vector<RR_SHARED_PTR<RR::ServiceDefinition> >& defs);
+// Return s through (out, out_len), valid until the next call on this thread. Returns 0.
+int32_t emit(const std::string& s, const char** out, size_t* out_len);
+
 // Type information of a TypeDefinition.
 void fill_typeinfo(const RR_SHARED_PTR<RR::TypeDefinition>& t, rrjl_typeinfo* out);
 

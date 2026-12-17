@@ -46,6 +46,7 @@ typedef struct rrjl_wire_connection rrjl_wire_connection;
 typedef struct rrjl_pipe_endpoint rrjl_pipe_endpoint;
 typedef struct rrjl_memory rrjl_memory;
 typedef struct rrjl_generator rrjl_generator;
+typedef struct rrjl_json rrjl_json;
 
 /* The type of a value, from the service definition (TypeDefinition). The
  * numeric codes are the core's DataTypes, DataTypes_ArrayTypes and
@@ -351,6 +352,30 @@ RRJL_API int32_t rrjl_request_reply_error(rrjl_request* r, const char* name, siz
                                           size_t msg_len);
 /* An unanswered request is answered with an error when freed. */
 RRJL_API void rrjl_request_free(rrjl_request* r);
+
+/* ---- JSON codec (the core's JsonCodec over packed values) ------------------------------- */
+
+/* A codec for node, also finding the types client pulled (client may be NULL). */
+RRJL_API rrjl_json* rrjl_json_new(rrjl_node* n, rrjl_client* c);
+RRJL_API void rrjl_json_free(rrjl_json* j);
+/* Add a service definition (robdef text) to the codec only; it is verified first. */
+RRJL_API int32_t rrjl_json_add_service_def(rrjl_json* j, const char* def, size_t def_len);
+/* The dump of a service definition the codec knows (format as rrjl_node_service_def). */
+RRJL_API int32_t rrjl_json_service_def(rrjl_json* j, const char* name, size_t name_len, const char** out,
+                                       size_t* out_len);
+/* Options: 1 use base64, 2 base64 array length threshold, 3 indent, 4 embed service definitions. */
+RRJL_API int32_t rrjl_json_set_option(rrjl_json* j, int32_t option, int32_t value);
+RRJL_API int32_t rrjl_json_get_option(rrjl_json* j, int32_t option, int32_t* value);
+/* document 0: a value; 1: a document with $type. The text is valid until the next call on this thread. */
+RRJL_API int32_t rrjl_json_encode(rrjl_json* j, int32_t document, const rrjl_elem* e, const char* type,
+                                  size_t type_len, const char** out, size_t* out_len);
+RRJL_API rrjl_elem* rrjl_json_decode_value(rrjl_json* j, const char* json, size_t json_len, const char* type,
+                                           size_t type_len, const char* name, size_t name_len);
+RRJL_API rrjl_elem* rrjl_json_decode_document(rrjl_json* j, const char* json, size_t json_len,
+                                              const char** type_out, size_t* type_len);
+RRJL_API int32_t rrjl_json_encode_message_element(rrjl_json* j, const rrjl_elem* e, const char** out,
+                                                  size_t* out_len);
+RRJL_API rrjl_elem* rrjl_json_decode_message_element(rrjl_json* j, const char* json, size_t json_len);
 
 /* ---- Test hooks ---------------------------------------------------------------- */
 

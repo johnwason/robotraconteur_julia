@@ -33,11 +33,11 @@ struct Resolver
 {
     RR_SHARED_PTR<RobotRaconteurNode> node;
     RR_SHARED_PTR<RRObject> client;
+    std::vector<RR_SHARED_PTR<ServiceDefinition> > defs; // searched before the node and client
 
     std::string named(const RR_SHARED_PTR<TypeDefinition>& t)
     {
-        return t->ResolveNamedType(std::vector<RR_SHARED_PTR<ServiceDefinition> >(), node, client)
-            ->ResolveQualifiedName();
+        return t->ResolveNamedType(defs, node, client)->ResolveQualifiedName();
     }
 
     std::string base(const RR_SHARED_PTR<TypeDefinition>& t)
@@ -253,6 +253,8 @@ std::string dump(const RR_SHARED_PTR<ServiceDefinition>& def, Resolver& r)
     return o.str();
 }
 
+} // namespace
+
 int32_t emit(const std::string& s, const char** out, size_t* out_len)
 {
     dump_buf = s;
@@ -260,7 +262,17 @@ int32_t emit(const std::string& s, const char** out, size_t* out_len)
     *out_len = dump_buf.size();
     return 0;
 }
-} // namespace
+
+std::string dump_service_def(const RR_SHARED_PTR<ServiceDefinition>& def, const RR_SHARED_PTR<RobotRaconteurNode>& node,
+                             const RR_SHARED_PTR<RRObject>& client,
+                             const std::vector<RR_SHARED_PTR<ServiceDefinition> >& defs)
+{
+    Resolver r;
+    r.node = node;
+    r.client = client;
+    r.defs = defs;
+    return dump(def, r);
+}
 } // namespace rrjl
 
 using namespace rrjl;
