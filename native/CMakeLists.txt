@@ -11,7 +11,7 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 find_package(RobotRaconteur REQUIRED)
 
-add_library(rrjl SHARED src/core.cpp src/client.cpp src/server.cpp)
+add_library(rrjl SHARED src/core.cpp src/client.cpp src/server.cpp src/values.cpp src/defs.cpp)
 target_include_directories(rrjl PRIVATE include)
 target_link_libraries(rrjl PRIVATE RobotRaconteurCore)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

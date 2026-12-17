@@ -104,7 +104,8 @@ RRJL_API void rrjl_event_free(rrjl_event* ev);
 
 /* ---- Values (MessageElement) -------------------------------------------------- */
 
-/* A numeric array of count elements of datatype (1..10), copied from data. A scalar is an array of 1. */
+/* A numeric array of count elements of datatype (1..10 numeric, 12 cdouble, 13 csingle, 14 bool as one byte
+ * each), copied from data. A scalar is an array of 1. */
 RRJL_API rrjl_elem* rrjl_elem_new_numeric(int32_t datatype, const void* data, size_t count);
 RRJL_API rrjl_elem* rrjl_elem_new_string(const char* s, size_t len);
 /* The element's data type and element count (for a string, its byte length). */
@@ -112,6 +113,47 @@ RRJL_API int32_t rrjl_elem_info(const rrjl_elem* e, int32_t* datatype, size_t* c
 /* Copy the data (numeric arrays and strings) into dst, which holds nbytes; nbytes must equal count * element size. */
 RRJL_API int32_t rrjl_elem_copy_data(const rrjl_elem* e, void* dst, size_t nbytes);
 RRJL_API void rrjl_elem_free(rrjl_elem* e);
+
+/* A null (void) element. */
+RRJL_API rrjl_elem* rrjl_elem_new_null(void);
+/* A nested element (structure 101, map_int32 102, map_string 103, list 108, pod 109, pod_array 110,
+ * pod_multidimarray 111, namedarray_array 115, namedarray_multidimarray 116, multidimarray 117) of the
+ * children, which are shared, not copied. */
+RRJL_API rrjl_elem* rrjl_elem_new_nested(int32_t datatype, const char* type_name, size_t type_name_len,
+                                         rrjl_elem* const* children, size_t n);
+RRJL_API int32_t rrjl_elem_set_name(rrjl_elem* e, const char* name, size_t name_len);
+RRJL_API int32_t rrjl_elem_set_number(rrjl_elem* e, int32_t number);
+
+typedef struct rrjl_elem_header_t
+{
+    int32_t datatype;   /* the element's DataTypes code (0 for null) */
+    int32_t has_number; /* 1 if the element is numbered (or its name is a number) */
+    int32_t number;
+    int32_t reserved;
+    uint64_t count;     /* array element count, string byte count, or number of children */
+    const char* name;   /* valid while the element lives */
+    size_t name_len;
+    const char* type_name; /* type name of a nested list, else NULL */
+    size_t type_name_len;
+} rrjl_elem_header_t;
+RRJL_API int32_t rrjl_elem_header(const rrjl_elem* e, rrjl_elem_header_t* out);
+/* A new handle to child i of a nested element. */
+RRJL_API rrjl_elem* rrjl_elem_child(const rrjl_elem* e, size_t i);
+/* New handles to all n children (n must equal the count). */
+RRJL_API int32_t rrjl_elem_children(const rrjl_elem* e, rrjl_elem** out, size_t n);
+
+/* ---- Service definitions ----------------------------------------------------- */
+
+/* The definition of a service type as tab-separated lines (see native/src/defs.cpp), with named
+ * types resolved. The string is valid until the next rrjl call on this thread. */
+RRJL_API int32_t rrjl_node_service_def(rrjl_node* n, const char* name, size_t name_len, const char** out,
+                                       size_t* out_len);
+/* The same for a service type a client pulled from its service. */
+RRJL_API int32_t rrjl_client_service_def(rrjl_client* c, const char* name, size_t name_len, const char** out,
+                                         size_t* out_len);
+/* The robdef text of a service type registered with a node. */
+RRJL_API int32_t rrjl_node_service_def_text(rrjl_node* n, const char* name, size_t name_len, const char** out,
+                                            size_t* out_len);
 
 /* ---- Nodes ------------------------------------------------------------------- */
 

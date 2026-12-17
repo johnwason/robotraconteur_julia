@@ -5,13 +5,31 @@ mutable struct Client
     node::Node
     listener_id::Int64
     listeners::Dict{String,Vector{Any}}
+    types::TypeContext      # the service types this client pulled
+    objtype::EntryDef
 end
 
 function Client(p::Ptr{Cvoid}, node::Node)
-    c = Client(p, node, 0, Dict{String,Vector{Any}}())
+    ctx = TypeContext(_ -> "")
+    c = Client(p, node, 0, Dict{String,Vector{Any}}(), ctx, EntryDef(:object, ""))
     finalizer(c) do x
         x.ptr == C_NULL || @ccall librrjl.rrjl_client_free(x.ptr::Ptr{Cvoid})::Cvoid
     end
+    c.types = TypeContext(name -> out_string((o, l) -> @ccall librrjl.rrjl_client_service_def(
+        live(c)::Ptr{Cvoid}, name::Ptr{UInt8}, sizeof(name)::Csize_t, o::Ptr{Ptr{UInt8}}, l::Ptr{Csize_t})::Int32))
+    tn = out_string((o, l) -> @ccall librrjl.rrjl_client_type(p::Ptr{Cvoid}, o::Ptr{Ptr{UInt8}}, l::Ptr{Csize_t})::Int32)
+    c.objtype = resolve(c.types, tn)
+    c
+end
+
+"""The qualified object type of a client."""
+rrtype(c::Client) = c.objtype.name
+
+function member(c::Client, name::String, kind::Symbol)
+    m = get(c.objtype.members, name, nothing)
+    m === nothing && throw(RRError("RobotRaconteur.MemberNotFound", "member '$name' not found in $(c.objtype.name)"))
+    m.kind == kind || throw(RRError("RobotRaconteur.MemberNotFound", "member '$name' of $(c.objtype.name) is not a $kind"))
+    m
 end
 
 function live(c::Client)
@@ -62,33 +80,19 @@ function disconnect(c::Client)
     return
 end
 
-function member_type(c::Client, name::String, which::Integer)
-    t = Ref{TypeInfo}(TypeInfo())
-    check(@ccall librrjl.rrjl_client_member_type(live(c)::Ptr{Cvoid}, name::Cstring, sizeof(name)::Csize_t,
-                                                  Int32(which)::Int32, t::Ptr{TypeInfo})::Int32)
-    t[]
-end
-
-function member_nparams(c::Client, name::String)
-    n = Ref{Int32}()
-    check(@ccall librrjl.rrjl_client_member_nparams(live(c)::Ptr{Cvoid}, name::Cstring, sizeof(name)::Csize_t,
-                                                     n::Ptr{Int32})::Int32)
-    Int(n[])
-end
-
 function get_property(c::Client, name::AbstractString)
     n = String(name)
-    t = member_type(c, n, -1)
+    t = member(c, n, :property).type
     res = run_op(c.node) do id
         @ccall librrjl.rrjl_client_get_property_async(live(c)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t,
                                                        id::Int64)::Int32
     end
-    unpack(isempty(res.elems) ? nothing : res.elems[1], t)
+    unpack(isempty(res.elems) ? nothing : res.elems[1], t, c.types)
 end
 
 function set_property(c::Client, name::AbstractString, value)
     n = String(name)
-    e = pack(value, member_type(c, n, -1))
+    e = pack_value(value, member(c, n, :property).type, c.types)
     run_op(c.node) do id
         GC.@preserve e @ccall librrjl.rrjl_client_set_property_async(live(c)::Ptr{Cvoid}, n::Cstring,
                                                                       sizeof(n)::Csize_t, e.ptr::Ptr{Cvoid},
@@ -99,22 +103,24 @@ end
 
 function call_function(c::Client, name::AbstractString, args...)
     n = String(name)
-    np = member_nparams(c, n)
+    m = member(c, n, :function)
+    np = length(m.params)
     length(args) == np || throw(ArgumentError("function $n takes $np arguments, got $(length(args))"))
-    elems = Elem[pack(args[i], member_type(c, n, i - 1)) for i in 1:np]
-    rt = member_type(c, n, -1)
+    elems = Elem[pack_value(args[i], m.params[i], c.types) for i in 1:np]
+    rt = m.type
     ptrs = Ptr{Cvoid}[e.ptr for e in elems]
     res = run_op(c.node) do id
         GC.@preserve elems ptrs @ccall librrjl.rrjl_client_call_function_async(
             live(c)::Ptr{Cvoid}, n::Cstring, sizeof(n)::Csize_t, ptrs::Ptr{Ptr{Cvoid}}, Int32(np)::Int32,
             id::Int64)::Int32
     end
-    unpack(isempty(res.elems) ? nothing : res.elems[1], rt)
+    unpack(isempty(res.elems) ? nothing : res.elems[1], rt, c.types)
 end
 
 """Call `f(args...)` for each event `name`. Listeners run in their own tasks, off the core's threads."""
 function add_event_listener(f, c::Client, name::AbstractString)
     d = c.node.d
+    member(c, String(name), :event)
     if c.listener_id == 0
         id = new_id(d)
         @lock d.lock d.listeners[id] = c
@@ -128,7 +134,8 @@ end
 function dispatch_client_event(c::Client, name::String, elems::Vector{Any})
     fs = get(c.listeners, name, nothing)
     (fs === nothing || isempty(fs)) && return
-    args = Any[unpack(elems[i], member_type(c, name, i - 1)) for i in eachindex(elems)]
+    m = member(c, name, :event)
+    args = Any[unpack(elems[i], m.params[i], c.types) for i in eachindex(elems)]
     for f in fs
         errormonitor(@async f(args...))
     end

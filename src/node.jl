@@ -4,6 +4,7 @@ mutable struct Node
     ptr::Ptr{Cvoid}
     d::Dispatcher
     shut::Bool
+    types::TypeContext   # service types registered with this node
 end
 
 """
@@ -14,7 +15,9 @@ A new node with the TCP, local and intra transports. Discovery is off.
 function Node(; name::AbstractString = "", dispatcher::Dispatcher = dispatcher(), request_timeout_ms = nothing)
     s = String(name)
     p = checkptr(@ccall librrjl.rrjl_node_new(s::Cstring, sizeof(s)::Csize_t)::Ptr{Cvoid})
-    n = Node(p, dispatcher, false)
+    n = Node(p, dispatcher, false, TypeContext(_ -> ""))
+    n.types = TypeContext(name -> out_string((o, l) -> @ccall librrjl.rrjl_node_service_def(
+        alive(n)::Ptr{Cvoid}, name::Ptr{UInt8}, sizeof(name)::Csize_t, o::Ptr{Ptr{UInt8}}, l::Ptr{Csize_t})::Int32))
     request_timeout_ms === nothing ||
         check(@ccall librrjl.rrjl_node_set_request_timeout(p::Ptr{Cvoid}, UInt32(request_timeout_ms)::UInt32)::Int32)
     finalizer(n) do x
@@ -43,6 +46,9 @@ start_intra_server(n::Node) = check(@ccall librrjl.rrjl_node_start_intra_server(
 function register_service_type(n::Node, robdef::AbstractString)
     s = String(robdef)
     check(@ccall librrjl.rrjl_node_register_service_type(alive(n)::Ptr{Cvoid}, s::Cstring, sizeof(s)::Csize_t)::Int32)
+    # A re-registered type must be reloaded.
+    @lock n.types.lock empty!(n.types.services)
+    return
 end
 
 """

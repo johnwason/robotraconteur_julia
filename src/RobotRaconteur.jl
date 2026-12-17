@@ -10,7 +10,7 @@ module RobotRaconteur
 
 export RRError, Node, Client, Service, connect_service, disconnect, get_property, set_property,
        call_function, add_event_listener, register_service_type, start_tcp_server,
-       register_service, shutdown
+       register_service, shutdown, RRStructure, RRPod, RRNamedArray, VarValue
 
 # The native library. RRJL_LIB overrides the development build's location.
 const librrjl = get(ENV, "RRJL_LIB", normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so")))
@@ -31,9 +31,18 @@ function last_error()
 end
 
 check(status::Integer) = status == 0 ? nothing : throw(last_error())
+
+"""Copy a (pointer, length) string that librrjl returned through out-parameters."""
+function out_string(f)
+    p = Ref{Ptr{UInt8}}(); n = Ref{Csize_t}()
+    check(f(p, n))
+    unsafe_string(p[], n[])
+end
 checkptr(p::Ptr) = p == C_NULL ? throw(last_error()) : p
 
 include("dispatch.jl")
+include("types.jl")
+include("values.jl")
 include("pack.jl")
 include("node.jl")
 include("client.jl")

@@ -10,6 +10,7 @@ mutable struct Service
     node::Node
     id::Int64
     impl::Any
+    objtype::EntryDef
 end
 
 const REQ_GET = Int32(1)
@@ -21,7 +22,7 @@ function register_service(node::Node, name::AbstractString, objtype::AbstractStr
     d = node.d
     id = new_id(d)
     n = String(name); t = String(objtype)
-    s = Service(C_NULL, node, id, impl)
+    s = Service(C_NULL, node, id, impl, resolve(node.types, t))
     @lock d.lock d.services[id] = s
     p = @ccall librrjl.rrjl_node_register_service(alive(node)::Ptr{Cvoid}, d.q::Ptr{Cvoid}, n::Cstring,
                                                    sizeof(n)::Csize_t, t::Cstring, sizeof(t)::Csize_t,
@@ -45,12 +46,6 @@ function Base.close(s::Service)
     return
 end
 
-function request_type(req::Ptr{Cvoid}, which::Integer)
-    t = Ref{TypeInfo}(TypeInfo())
-    check(@ccall librrjl.rrjl_request_type(req::Ptr{Cvoid}, Int32(which)::Int32, t::Ptr{TypeInfo})::Int32)
-    t[]
-end
-
 function reply_error(req::Ptr{Cvoid}, e)
     name, msg = e isa RRError ? (e.name, e.message) : ("RobotRaconteur.ServiceError", sprint(showerror, e))
     @ccall librrjl.rrjl_request_reply_error(req::Ptr{Cvoid}, name::Cstring, sizeof(name)::Csize_t,
@@ -62,16 +57,17 @@ function handle_request(s::Service, req::Ptr{Cvoid}, member::String, args::Vecto
     try
         kind = @ccall librrjl.rrjl_request_kind(req::Ptr{Cvoid})::Int32
         sym = Symbol(member)
+        m = s.objtype.members[member]
+        ctx = s.node.types
         value = nothing
         if kind == REQ_GET
-            value = pack(getproperty(s.impl, sym), request_type(req, -1))
+            value = pack_value(getproperty(s.impl, sym), m.type, ctx)
         elseif kind == REQ_SET
-            setproperty!(s.impl, sym, unpack(args[1], request_type(req, -1)))
+            setproperty!(s.impl, sym, unpack(args[1], m.type, ctx))
         else
-            jargs = Any[unpack(args[i], request_type(req, i - 1)) for i in eachindex(args)]
+            jargs = Any[unpack(args[i], m.params[i], ctx) for i in eachindex(args)]
             r = getproperty(s.impl, sym)(jargs...)
-            rt = request_type(req, -1)
-            value = rt.datatype == DT_VOID ? nothing : pack(r, rt)
+            value = m.type.datatype == DT_VOID ? nothing : pack_value(r, m.type, ctx)
         end
         GC.@preserve value begin
             vp = value === nothing ? C_NULL : value.ptr

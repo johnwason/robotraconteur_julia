@@ -256,7 +256,7 @@ rrjl_elem* rrjl_elem_new_numeric(int32_t datatype, const void* data, size_t coun
 {
     RRJL_TRY
     {
-        if (datatype < DataTypes_double_t || datatype > DataTypes_uint64_t)
+        if (datatype < DataTypes_double_t || datatype > DataTypes_bool_t || datatype == DataTypes_string_t)
             throw InvalidArgumentException("rrjl_elem_new_numeric: not a numeric data type");
         RR_INTRUSIVE_PTR<RRBaseArray> a = AllocateRRArrayByType(static_cast<DataTypes>(datatype), count);
         if (count > 0)
