@@ -359,7 +359,8 @@ rrjl_node* rrjl_node_new(const char* name, size_t name_len)
         // Transports; discovery stays off (no EnableNodeDiscoveryListening, no announce).
         RR_SHARED_PTR<TcpTransport> tcp = RR_MAKE_SHARED<TcpTransport>(node);
         node->RegisterTransport(tcp);
-        node->RegisterTransport(RR_MAKE_SHARED<LocalTransport>(node));
+        RR_SHARED_PTR<LocalTransport> local = RR_MAKE_SHARED<LocalTransport>(node);
+        node->RegisterTransport(local);
         RR_SHARED_PTR<IntraTransport> intra = RR_MAKE_SHARED<IntraTransport>(node);
         intra->StartClient();
         node->RegisterTransport(intra);
@@ -367,6 +368,7 @@ rrjl_node* rrjl_node_new(const char* name, size_t name_len)
         n->node = node;
         n->tcp = tcp;
         n->intra = intra;
+        n->local = local;
         return n;
     }
     RRJL_CATCH(nullptr)
@@ -407,6 +409,29 @@ int32_t rrjl_node_start_intra_server(rrjl_node* n)
     RRJL_TRY
     {
         n->intra->StartServer();
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_node_start_local_server(rrjl_node* n)
+{
+    RRJL_TRY
+    {
+        std::string name = n->node->NodeName();
+        if (name.empty())
+            throw InvalidOperationException("a local server needs a node with a name");
+        n->local->StartServerAsNodeName(name);
+        return 0;
+    }
+    RRJL_CATCH(-1)
+}
+
+int32_t rrjl_node_enable_local_discovery(rrjl_node* n)
+{
+    RRJL_TRY
+    {
+        n->local->EnableNodeDiscoveryListening();
         return 0;
     }
     RRJL_CATCH(-1)

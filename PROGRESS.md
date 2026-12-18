@@ -187,6 +187,16 @@ None for Phase 2. Risks and open items:
   table then encodes it in place: a struct wire's later peeks and connections failed with "Invalid local string
   table code", and the client dropped the connection. Found by the Reynard test (struct wire over TCP); intra
   hides it. Write-up: `docs/upstream-proposals/wire-broadcaster-connect-copy.md`.
+- 2026-12-17: the same bug in subscriptions. `SetOutValueAllBase` and `AsyncSendPacketAllBase` pass one element
+  to every connection, so with two services over TCP or local, the second one got an encoded element.
+  `set_out_value_all` and `send_packet_all` now loop over the core's send iterators with one copy each, as the
+  MATLAB binding does (the pipe iterator applies the send backlog too). Shown by
+  `test/unit/test_subscription_local.jl`: without the fix 3 of 9 checks pass and a wire connection drops;
+  with it 12 of 12. That test needed `start_local_server` and `enable_local_discovery` (local discovery is a
+  watch on the run directory, not the network): a by-type subscription finds services only by discovery, and
+  intra does not encode. Upstream fixes for both bugs are on the branch `wire-broadcaster-connect-copy` of the
+  user's core checkout `~/RobotRaconteur2/robotraconteur` (commits `3db11ed7`, `2cd564fd`; function bodies
+  only, and the exported symbols of the shared library are identical to master's).
 - 2026-12-17: packaging is a build from source (`scripts/build_native.sh`, run by `Pkg.build`), as the Ruby
   repo's user build. A JLL artifact is left for a later, non-experimental tier.
 
@@ -196,8 +206,26 @@ Phase 2 is complete except that CI has never run. Open items, by value:
 - Push the repo (only when the user asks) and get `.github/workflows/ci.yml` green.
 - ASan and TSan runs of the suite (the request teardown path, see Blockers).
 - Lazy objrefs (a host callback for `GetSubObj`, which the core calls synchronously).
+- An intermittent failure in `test/unit/test_subscription.jl` "by URL": a subscribed wire (`state` at line 76,
+  or the child's `count` at line 90) gets no initial value within 10 s. Seen in 2 of 82 runs on 2026-12-17/18,
+  at 1 and 4 threads; 0 of 20 on the commit before the subscription copy fix, which at that rate is likely
+  chance (the failing step reads, and the fix only changes sending). Suspect the initial-value peek
+  (`PeekingWireClient`) racing the subscription's wire connection. Not yet investigated.
 
 ## Session log
+
+### 2026-12-18 (session 1, continued): copy per connection in subscriptions
+
+- Found by reviewing the core after the broadcaster fix: subscription send-to-all shares one element across
+  connections (see "Decisions and plan changes"). Fixed in `native/src/subscription.cpp` with the send
+  iterators. Added `start_local_server`, `enable_local_discovery` and `test/unit/test_subscription_local.jl`.
+- Evidence, all in podman with `--network=none`: the new test fails without the fix (3 of 9 checks, a wire
+  connection drops) and passes with it, 30 of 30 runs (`--repeat 15`, 1 and 4 threads). Full suite: 25 of 26,
+  the one failure being the intermittent subscription test above; `test_subscription.jl --repeat 30`: 60 of 60.
+- At the user's request, the core fixes are on the branch `wire-broadcaster-connect-copy` in
+  `~/RobotRaconteur2/robotraconteur` (`3db11ed7`, `2cd564fd`), required to keep the ABI: function bodies only.
+  Shared `libRobotRaconteurCore.so` from master and from the branch, built in podman: identical exported
+  symbols (16158). The core's own tests were not run on the branch.
 
 ### 2026-12-17 (session 1, continued): Phase 2 milestone 5
 - The Reynard example (`examples/reynard_the_robot`) and its test; `scripts/build_native.sh`, `deps/build.jl`,

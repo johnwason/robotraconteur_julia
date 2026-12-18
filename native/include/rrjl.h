@@ -208,6 +208,10 @@ RRJL_API int32_t rrjl_node_set_log_level(rrjl_node* n, const char* level, size_t
 RRJL_API int32_t rrjl_node_start_tcp_server(rrjl_node* n, int32_t port, int32_t localhost_only);
 /* Accept intra-process connections (rr+intra) from other nodes in this process. */
 RRJL_API int32_t rrjl_node_start_intra_server(rrjl_node* n);
+/* Local transport (Unix socket under the user's run directory), served under the node's name. */
+RRJL_API int32_t rrjl_node_start_local_server(rrjl_node* n);
+/* Discover local-transport nodes of this user (filesystem watch only, no network). */
+RRJL_API int32_t rrjl_node_enable_local_discovery(rrjl_node* n);
 /* Register a service definition (robdef text) for serving and for clients. */
 RRJL_API int32_t rrjl_node_register_service_type(rrjl_node* n, const char* def, size_t def_len);
 RRJL_API int32_t rrjl_node_shutdown(rrjl_node* n);

@@ -42,6 +42,12 @@ end
 """Accept `rr+intra` connections from other nodes in this process."""
 start_intra_server(n::Node) = check(@ccall librrjl.rrjl_node_start_intra_server(alive(n)::Ptr{Cvoid})::Int32)
 
+"""Accept `rr+local` connections from processes of this user, under the node's name (the node needs one)."""
+start_local_server(n::Node) = check(@ccall librrjl.rrjl_node_start_local_server(alive(n)::Ptr{Cvoid})::Int32)
+
+"""Discover `rr+local` nodes of this user. This watches the local transport's run directory; it uses no network."""
+enable_local_discovery(n::Node) = check(@ccall librrjl.rrjl_node_enable_local_discovery(alive(n)::Ptr{Cvoid})::Int32)
+
 """Register a service definition (robdef text) with the node."""
 function register_service_type(n::Node, robdef::AbstractString)
     s = String(robdef)
