@@ -203,7 +203,7 @@ None for Phase 2. Risks and open items:
 ## Next
 
 Phase 2 is complete except that CI has never run. Open items, by value:
-- Push the repo (only when the user asks) and get `.github/workflows/ci.yml` green.
+- Move `actions/checkout` off v4.4.0: GitHub warns that its Node.js 20 runtime is deprecated.
 - ASan and TSan runs of the suite (the request teardown path, see Blockers).
 - Lazy objrefs (a host callback for `GetSubObj`, which the core calls synchronously).
 - An intermittent failure in `test/unit/test_subscription.jl` "by URL": a subscribed wire (`state` at line 76,
@@ -213,6 +213,21 @@ Phase 2 is complete except that CI has never run. Open items, by value:
   (`PeekingWireClient`) racing the subscription's wire connection. Not yet investigated.
 
 ## Session log
+
+### 2026-12-18 (session 1, continued): GitHub, and CI on Linux, macOS and Windows
+
+- At the user's request: remote `origin` (https://github.com/johnwason/robotraconteur_julia) and pushed `main`.
+  The user then asked for Windows and macOS CI, with no podman in CI.
+- CI builds natively with `scripts/build_native.sh` and tests with `scripts/test.sh`. Linux builds the core
+  with its C++ test programs (needs `libgtest-dev`) and runs everything. macOS 15 (Homebrew Boost and OpenSSL)
+  and Windows 2022 (MSYS2 UCRT64 GCC, static Boost and GCC runtime, the official Julia) run the unit,
+  example and spike tests. A Windows step checks that `librrjl.dll` imports no MinGW or Boost DLL.
+- Portability changes: the library name per platform (`Base.Libc.Libdl.dlext`), `PREFIX_PATH` and
+  `CORE_CMAKE_ARGS` in `build_native.sh`, Windows paths and an optional `timeout` in `test.sh`. No source change
+  was needed for macOS or Windows.
+- Evidence: run 50348959570, all four jobs green. Linux: 26 of 26 test runs (interop and crosscheck
+  included); macOS and Windows: 20 of 20 each (run 50342269995 for the logs checked; same results on the
+  green run's jobs).
 
 ### 2026-12-18 (session 1, continued): copy per connection in subscriptions
 

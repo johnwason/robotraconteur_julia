@@ -14,12 +14,15 @@ file, in `PROGRESS.md` and in the git history.
 
 - Touch only this repository, `/tmp` and the Claude folders. The sibling checkouts `robotraconteur/`,
   `robotraconteur_go/`, `robotraconteur_ruby/` and `robotraconteur_lua/` are **read-only** references.
-- Every build and test runs in podman (`scripts/podman.sh`) with `JOBS=10` and `--network=none`. Only
-  `scripts/podman.sh image` uses the network (apt and the Julia tarball).
+- Every local build and test runs in podman (`scripts/podman.sh`) with `JOBS=10` and `--network=none`. Only
+  `scripts/podman.sh image` uses the network (apt and the Julia tarball). GitHub CI builds natively, without
+  podman (the user's decision, 2026-12-18): Linux, macOS and Windows jobs in `.github/workflows/ci.yml`.
 - Tests use only the loopback, intra and local transports, with discovery off. Never contact devices on the
   network.
-- Git: local commits only, and small ones. **Do not push or add a remote unless the user asks.** Never read
-  `../github_token_ruby.txt`.
+- Git: small commits. The remote is `origin`, https://github.com/johnwason/robotraconteur_julia (added at the
+  user's request, 2026-12-18). **Push only when the user asks** (fixing CI counts). The user allowed
+  `../github_token_ruby.txt` for this repo: pass it to git through an environment variable and a one-off
+  credential helper; never print it, and never store it in the git config or a remote URL.
 - Kill only the containers and processes you started, by ID.
 - A task is done only when its tests pass in podman. Never weaken a test to get to green.
 
