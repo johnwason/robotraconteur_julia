@@ -41,11 +41,11 @@ jobs:
             || { echo "::error::scripts/pins.sh RR_COMMIT differs from RR_REF"; exit 1; }
           grep -q "JULIA_VERSION=${{ env.JULIA_VERSION }}$" robotraconteur_julia/scripts/pins.sh \
             || { echo "::error::scripts/pins.sh JULIA_VERSION differs from JULIA_VERSION"; exit 1; }
-      - name: apt
+      - name: apt (with GoogleTest for the core's C++ tests)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build git \
-            libboost-all-dev libssl-dev libdbus-1-dev libbluetooth-dev libusb-1.0-0-dev
+            libboost-all-dev libssl-dev libdbus-1-dev libbluetooth-dev libusb-1.0-0-dev libgtest-dev
       - name: Julia (pinned tarball, checked against its sha256)
         run: |
           . robotraconteur_julia/scripts/pins.sh

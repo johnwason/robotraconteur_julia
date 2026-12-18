@@ -11,7 +11,7 @@ type, on top of the RR C++ core.
 
 ## Status
 
-What works, each covered by the tests (`scripts/podman.sh test`):
+What works, each covered by the tests (`scripts/podman.sh test`, and CI on Linux, macOS and Windows):
 
 - **Clients and services** with every member type: properties, functions, events, callbacks,
   objrefs, pipes, wires, memories (numeric, complex, bool, pod and namedarray) and generators.
@@ -27,7 +27,9 @@ What works, each covered by the tests (`scripts/podman.sh test`):
 
 Known limits:
 
-- **Linux only.** Windows and macOS have not been tried.
+- **Platforms.** Linux runs every test. macOS (Apple silicon, Homebrew) and Windows (MSYS2
+  UCRT64 GCC, with the official Julia) run the unit, example and spike tests in CI; the interop
+  and crosscheck tests against the C++ test programs run on Linux only.
 - **Build from source.** The native library (`librrjl`, with the RR core linked in statically)
   is built with CMake on your machine. There is no binary artifact yet.
 - **Types are dynamic.** Structs, pods and namedarrays are generic values (`RRStructure`,
@@ -45,13 +47,18 @@ Known limits:
 
 - Julia 1.13
 - To build the native library: git, CMake, a C++17 compiler, and the core's dependencies:
-  Boost (date_time, filesystem, regex, chrono, atomic, thread, random, program_options), OpenSSL,
-  D-Bus, libusb and BlueZ headers. On Ubuntu 24.04:
+  Boost (date_time, filesystem, regex, chrono, atomic, thread, random, program_options), and on
+  Linux OpenSSL, D-Bus, libusb and BlueZ headers. On Ubuntu 24.04:
 
   ```sh
   sudo apt-get install build-essential cmake ninja-build git libboost-all-dev libssl-dev \
       libdbus-1-dev libbluetooth-dev libusb-1.0-0-dev
   ```
+
+  On macOS: `brew install boost openssl@3 ninja`, then build with
+  `PREFIX_PATH="$(brew --prefix openssl@3);$(brew --prefix boost)"`. On Windows: an MSYS2 UCRT64
+  shell with `git` and the `mingw-w64-ucrt-x86_64-` packages `gcc`, `cmake`, `ninja` and `boost`
+  (the library links Boost and the GCC runtime statically, so it needs no MSYS2 DLLs to run).
 
 ## Building
 
@@ -61,11 +68,11 @@ pkg> build RobotRaconteur
 ```
 
 `Pkg.build` runs `scripts/build_native.sh`, which clones the RR core at the pinned commit
-(`scripts/pins.sh`), builds it, and installs `librrjl.so` in `deps/usr/lib`. To build somewhere
+(`scripts/pins.sh`), builds it, and installs `librrjl` in `deps/usr/lib` (on Windows, `Pkg.build` needs the MSYS2 `bash` on the `PATH`). To build somewhere
 else, run the script yourself and point the package at the result:
 
 ```sh
-scripts/build_native.sh $HOME/rr-julia          # -> $HOME/rr-julia/lib/librrjl.so
+scripts/build_native.sh $HOME/rr-julia          # -> $HOME/rr-julia/lib/librrjl.so (.dylib, .dll)
 export RRJL_LIB=$HOME/rr-julia/lib/librrjl.so
 ```
 
