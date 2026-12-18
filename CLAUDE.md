@@ -15,7 +15,8 @@ file, in `PROGRESS.md` and in the git history.
 - Touch only this repository, `/tmp` and the Claude folders. The sibling checkouts `robotraconteur/`,
   `robotraconteur_go/`, `robotraconteur_ruby/` and `robotraconteur_lua/` are **read-only** references.
 - Every local build and test runs in podman (`scripts/podman.sh`) with `JOBS=10` and `--network=none`. Only
-  `scripts/podman.sh image` uses the network (apt and the Julia tarball). GitHub CI builds natively, without
+  `scripts/podman.sh core` (the core clone) and `scripts/podman.sh image` (apt and the Julia tarball) use the
+  network. GitHub CI builds natively, without
   podman (the user's decision, 2026-12-18): Linux, macOS and Windows jobs in `.github/workflows/ci.yml`.
 - Tests use only the loopback, intra and local transports, with discovery off. Never contact devices on the
   network.
@@ -29,7 +30,7 @@ file, in `PROGRESS.md` and in the git history.
 ## Session protocol
 
 1. Read `PROGRESS.md` and check it against `git log`.
-2. Run `scripts/podman.sh build` and `scripts/podman.sh test`. If something `PROGRESS.md` calls green fails,
+2. Run `scripts/podman.sh core` (once, or after a pin move), `scripts/podman.sh build` and `scripts/podman.sh test`. If something `PROGRESS.md` calls green fails,
    fixing it is the first task.
 3. Take the next task. Commit after each step.
 4. At the end, update `PROGRESS.md` (status, next step, blockers, one session log entry with what was verified
@@ -39,7 +40,7 @@ file, in `PROGRESS.md` and in the git history.
 
 | Dependency | Pin | Notes |
 |---|---|---|
-| Robot Raconteur core | master `ef48663f637ed1495a09264ea7561ddaff5b672e` (2026-12-15) | The sibling checkout `../robotraconteur`, mounted read-only. `podman.sh build` checks its HEAD. If the pin must move while the Ruby repo still needs that checkout, clone into `.deps/robotraconteur` on the host instead, and record the old and new commits in `PROGRESS.md`. |
+| Robot Raconteur core | master `1e909a3e967d628ff3ba3d8ca4a765d25d061f01` (2026-12-18, with PR #540) | A clone in `.deps/robotraconteur` (`scripts/podman.sh core`), mounted read-only. `podman.sh build` and `test` check its HEAD. The sibling `../robotraconteur` stays at `ef48663f` for the Ruby repo and is no longer used here. Moved from `ef48663f` on 2026-12-18 (`PROGRESS.md`). |
 | Julia | 1.13.5, official linux x86_64 tarball, sha256 in `pins.sh` | Installed in the image at `/opt/julia` |
 | Base image | `ubuntu:24.04` | apt list as `robotraconteur_ruby/docker/Dockerfile.dev`, minus Ruby |
 
@@ -112,7 +113,7 @@ the status and the known limits.
 - Lua, `../robotraconteur_lua`: the queue (`rr_lua_core/include/rrlua/dispatch.hpp`), the stub, factory and skel
   (`src/client.cpp`, `src/server.cpp`), node setup and teardown (`src/context.cpp`), `docs/value-types.md`, and
   `docs/upstream-proposals/`.
-- Core, `../robotraconteur`: `RobotRaconteurCore/include/RobotRaconteur/`, the test robdefs
+- Core, `.deps/robotraconteur` (at the pin; `../robotraconteur` is the older `ef48663f`): `RobotRaconteurCore/include/RobotRaconteur/`, the test robdefs
   (`test/robdef/`), the test server (`test/cpp/service/ServiceTest*.cpp`), and the test vectors
   (`test/data/test_vectors.bin`, `TEST_VECTORS_FORMAT.md`).
 

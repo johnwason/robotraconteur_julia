@@ -197,12 +197,21 @@ None for Phase 2. Risks and open items:
   intra does not encode. Upstream fixes for both bugs are on the branch `wire-broadcaster-connect-copy` of the
   user's core checkout `~/RobotRaconteur2/robotraconteur` (commits `3db11ed7`, `2cd564fd`; function bodies
   only, and the exported symbols of the shared library are identical to master's).
+- 2026-12-18: core pin moved from `ef48663f` to master `1e909a3e`, which has both copy fixes (PR #540), at the
+  user's request; the two workarounds are removed (`CopyingWireBroadcaster` is back to setting
+  `copy_element`, and subscriptions call the core's `SetOutValueAllBase` and `AsyncSendPacketAllBase`). The
+  sibling `../robotraconteur` stays at `ef48663f` for the Ruby repo, so the core is now a clone in
+  `.deps/robotraconteur` (`scripts/podman.sh core`), as `CLAUDE.md` planned for a pin move.
 - 2026-12-17: packaging is a build from source (`scripts/build_native.sh`, run by `Pkg.build`), as the Ruby
   repo's user build. A JLL artifact is left for a later, non-experimental tier.
 
 ## Next
 
 Phase 2 is complete except that CI has never run. Open items, by value:
+- The library path fixed at precompile bit the dev loop: a `podman.sh shell` run with `RRJL_LIB=/tmp/...`
+  left a precompile cache in the `rr-julia-cache` volume that every later run reused, and all 26 test runs
+  failed to load the library. Cleared by deleting `compiled/v1.13/RobotRaconteur` in the volume. Worth a
+  check in `__init__` that names the cause, or a library path chosen at load time.
 - Move `actions/checkout` off v4.4.0: GitHub warns that its Node.js 20 runtime is deprecated.
 - ASan and TSan runs of the suite (the request teardown path, see Blockers).
 - Lazy objrefs (a host callback for `GetSubObj`, which the core calls synchronously).
@@ -213,6 +222,14 @@ Phase 2 is complete except that CI has never run. Open items, by value:
   (`PeekingWireClient`) racing the subscription's wire connection. Not yet investigated.
 
 ## Session log
+
+### 2026-12-18 (session 1, continued): core pin moved to the fixed master
+
+- Pin `1e909a3e967d628ff3ba3d8ca4a765d25d061f01` (upstream master, `git ls-remote`, with PR #540) in
+  `scripts/pins.sh`, CI and `CLAUDE.md`; `scripts/podman.sh core` clones it into `.deps/robotraconteur`.
+- Removed the wire broadcaster connect-callback workaround and the per-connection loop in subscriptions.
+- Evidence: `scripts/podman.sh build` (core rebuilt at the new pin), then `scripts/podman.sh test`: 26 of 26
+  (the Reynard struct wire over TCP and `test_subscription_local.jl` exercise the core's fixes directly).
 
 ### 2026-12-18 (session 1, continued): GitHub, and CI on Linux, macOS and Windows
 

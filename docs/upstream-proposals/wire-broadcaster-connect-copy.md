@@ -1,6 +1,9 @@
 # WireBroadcaster: copy the out value sent to a new connection
 
-**Core:** `ef48663f`, `RobotRaconteurCore/src/WireMember.cpp`, `WireBroadcasterBase::ConnectionConnectedBase`.
+**Status: merged** upstream in PR #540 (merge `0c9dce87`), with the subscription fix below. This binding
+pins a core with both (`1e909a3e`) and no longer carries workarounds.
+
+**Core:** `ef48663f` (before the fix), `RobotRaconteurCore/src/WireMember.cpp`, `WireBroadcasterBase::ConnectionConnectedBase`.
 
 ## Problem
 
@@ -59,14 +62,16 @@ Fix: in both `...AllBase` functions, when the value is a `MessageElement`, send 
 
 ## Status upstream
 
-Both fixes are commits on the branch `wire-broadcaster-connect-copy` of the core, on master `a225ead4`:
+Both fixes were made on the branch `wire-broadcaster-connect-copy` of the core, on master `a225ead4`:
 `3db11ed7` (broadcaster) and `2cd564fd` (subscriptions). They change function bodies only. The exported
-symbols of `libRobotRaconteurCore.so` built from master and from the branch are identical (16158 each). Not
-pushed.
+symbols of `libRobotRaconteurCore.so` built from master and from the branch are identical (16158 each).
+Merged as PR #540.
 
-## Workaround in this binding
+## Former workarounds in this binding (removed with the pin move to `1e909a3e`)
 
-`native/src/streams.hpp`, `CopyingWireBroadcaster`: its wire connect callback puts a throwaway
-copy into `out_value` around the call to `ConnectionConnectedBase`, and restores the original.
-`native/src/subscription.cpp`: `rrjl_wiresub_set_out_value_all` and `rrjl_pipesub_send_all` loop over
+`native/src/streams.hpp`, `CopyingWireBroadcaster`: its wire connect callback put a throwaway
+copy into `out_value` around the call to `ConnectionConnectedBase`, and restored the original.
+`native/src/subscription.cpp`: `rrjl_wiresub_set_out_value_all` and `rrjl_pipesub_send_all` looped over
 `WireSubscription_send_iterator` and `PipeSubscription_send_iterator`, with one copy for each connection.
+The tests that found the bugs (`test/examples/test_reynard.jl`, a struct wire over TCP, and
+`test/unit/test_subscription_local.jl`) now check the core's fixes.

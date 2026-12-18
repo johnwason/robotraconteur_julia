@@ -219,12 +219,9 @@ int32_t rrjl_wiresub_set_out_value_all(rrjl_wire_subscription* w, const rrjl_ele
 {
     RRJL_TRY
     {
-        // Sending encodes an element in place (string table), so each connection needs its own copy.
-        // The core's SetOutValueAllBase passes one element to every connection
-        // (docs/upstream-proposals/wire-broadcaster-connect-copy.md).
-        detail::WireSubscription_send_iterator it(w->w);
-        while (it.Next())
-            it.SetOutValue(ShallowCopyMessageElement(value->e));
+        // The core sends each connection its own copy of an element (PR #540): the string table
+        // encodes a sent element in place.
+        w->w->SetOutValueAllBase(value->e);
         return 0;
     }
     RRJL_CATCH(-1)
@@ -303,10 +300,7 @@ int32_t rrjl_pipesub_send_all(rrjl_pipe_subscription* p, const rrjl_elem* value)
 {
     RRJL_TRY
     {
-        // One copy per endpoint, as for wires; Next() skips endpoints over the send backlog.
-        detail::PipeSubscription_send_iterator it(p->p);
-        while (it.Next())
-            it.AsyncSendPacket(ShallowCopyMessageElement(value->e));
+        p->p->AsyncSendPacketAllBase(value->e); // a copy per connection, as for wires
         return 0;
     }
     RRJL_CATCH(-1)

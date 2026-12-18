@@ -34,68 +34,16 @@ enum StreamCode
 void post_stream(const QueueWeak& q, const std::shared_ptr<Coalescer>& c, int64_t id, const std::string& member,
                  int64_t code);
 
-// A wire of a host object: a broadcaster (the latest value goes to every client) or a
-// unicast receiver (the latest value a client sent). The wire server exists once a skel serves
 // Broadcasters whose value is a MessageElement must copy it per send, as SWIG's wrapped
 // broadcasters do (copy_element): a transport's string table encodes the elements of a message
-// in place (names become per-message codes), so an element sent twice goes out corrupted.
-//
-// The core's WireBroadcasterBase::ConnectionConnectedBase still sends the stored out value to a
-// new connection without copying it, which leaves the stored value encoded: every later peek
-// and new connection then got codes the receiver rejects ("Invalid local string table code"),
-// and the client dropped the TCP connection. Seen with a struct wire over rr+tcp (an array has no
-// nested names). So the connect callback is replaced: it gives the core a throwaway copy to
-// send, and restores the stored value after. A proposal for the core: copy there too.
+// in place (names become per-message codes), so an element sent twice goes out corrupted. The
+// core also copies the value it sends to a new connection since PR #540
+// (docs/upstream-proposals/wire-broadcaster-connect-copy.md).
 class CopyingWireBroadcaster : public RR::WireBroadcaster<Elem>
 {
   public:
     CopyingWireBroadcaster() { copy_element = true; }
-
-    void set(const Elem& v)
-    {
-        boost::mutex::scoped_lock lock(swap_m_);
-        SetOutValue(v);
-    }
-
-  protected:
-    void AttachWireServerEvents(const RR_SHARED_PTR<RR::WireServerBase>& w) RR_OVERRIDE
-    {
-        RR::WireBroadcaster<Elem>::AttachWireServerEvents(w);
-        RR_WEAK_PTR<CopyingWireBroadcaster> self =
-            RR_STATIC_POINTER_CAST<CopyingWireBroadcaster>(this->shared_from_this());
-        RR::rr_cast<RR::WireServer<Elem> >(w)->SetWireConnectCallback(
-            [self](const RR_SHARED_PTR<RR::WireConnection<Elem> >& c) {
-                if (RR_SHARED_PTR<CopyingWireBroadcaster> b = self.lock())
-                    b->connected(c);
-            });
-    }
-
-  private:
-    void connected(const RR_SHARED_PTR<RR::WireConnectionBase>& c)
-    {
-        boost::mutex::scoped_lock lock(swap_m_);
-        RR_INTRUSIVE_PTR<RR::RRValue> saved;
-        {
-            boost::mutex::scoped_lock l2(connected_wires_lock);
-            saved = out_value;
-            if (saved)
-                out_value = RR::ShallowCopyMessageElement(RR::rr_cast<RR::MessageElement>(saved));
-        }
-        try
-        {
-            ConnectionConnectedBase(c);
-        }
-        catch (...)
-        {
-            boost::mutex::scoped_lock l2(connected_wires_lock);
-            out_value = saved;
-            throw;
-        }
-        boost::mutex::scoped_lock l2(connected_wires_lock);
-        out_value = saved;
-    }
-
-    boost::mutex swap_m_; // set() and connected() one at a time
+    void set(const Elem& v) { SetOutValue(v); }
 };
 class CopyingPipeBroadcaster : public RR::PipeBroadcaster<Elem>
 {
@@ -103,6 +51,8 @@ class CopyingPipeBroadcaster : public RR::PipeBroadcaster<Elem>
     CopyingPipeBroadcaster() { copy_element = true; }
 };
 
+// A wire of a host object: a broadcaster (the latest value goes to every client) or a
+// unicast receiver (the latest value a client sent). The wire server exists once a skel serves
 // the object, so a value set before then is kept and sent on attach.
 struct WireMember
 {

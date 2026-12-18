@@ -148,6 +148,7 @@ calls. `CLAUDE.md` records these decisions and their reasons.
 All development builds and tests run in podman, with no network after the image build:
 
 ```sh
+scripts/podman.sh core      # clone the pinned RR core into .deps/robotraconteur
 scripts/podman.sh image     # the dev image: Ubuntu 24.04, the build tools, Julia
 scripts/podman.sh build     # the core (with its C++ test programs) and librrjl
 scripts/podman.sh test      # every test file, with 1 and 4 Julia threads
