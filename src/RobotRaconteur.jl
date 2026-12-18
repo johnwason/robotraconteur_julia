@@ -43,9 +43,10 @@ export RRError, Node, Client, Service, connect_service, disconnect, get_property
 # --compiled-modules=no.
 function find_librrjl()
     haskey(ENV, "RRJL_LIB") && return ENV["RRJL_LIB"]
-    built = normpath(joinpath(@__DIR__, "..", "deps", "usr", "lib", "librrjl.so"))
+    name = "librrjl." * Base.Libc.Libdl.dlext            # .so, .dylib or .dll (MinGW keeps the lib prefix)
+    built = normpath(joinpath(@__DIR__, "..", "deps", "usr", "lib", name))
     isfile(built) && return built
-    normpath(joinpath(@__DIR__, "..", "build", "native", "librrjl.so"))
+    normpath(joinpath(@__DIR__, "..", "build", "native", name))
 end
 const librrjl = find_librrjl()
 

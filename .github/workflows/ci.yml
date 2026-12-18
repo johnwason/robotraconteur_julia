@@ -8,15 +8,22 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # Robot Raconteur core: RR_COMMIT of scripts/pins.sh
   RR_REPO: robotraconteur/robotraconteur
   RR_REF: ef48663f637ed1495a09264ea7561ddaff5b672e
+  # Julia: JULIA_VERSION of scripts/pins.sh
+  JULIA_VERSION: "1.13.5"
 
 jobs:
-  # The development build and every test, in the podman dev image (no network for build and tests)
+  # Every test, including interop and crosscheck against the core's C++ test programs
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -28,42 +35,12 @@ jobs:
           repository: ${{ env.RR_REPO }}
           ref: ${{ env.RR_REF }}
           path: robotraconteur
-      - name: Check the pinned core
+      - name: Check the pins
         run: |
           grep -q "RR_COMMIT=${{ env.RR_REF }}" robotraconteur_julia/scripts/pins.sh \
             || { echo "::error::scripts/pins.sh RR_COMMIT differs from RR_REF"; exit 1; }
-      - name: Restore dev image
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.temp }}/rr-julia-dev.tar
-          key: rr-julia-dev-${{ hashFiles('robotraconteur_julia/docker/Dockerfile.dev', 'robotraconteur_julia/scripts/pins.sh') }}
-      - name: Load or build dev image
-        run: |
-          if [ -f "${{ runner.temp }}/rr-julia-dev.tar" ]; then
-            podman load -i "${{ runner.temp }}/rr-julia-dev.tar"
-          else
-            robotraconteur_julia/scripts/podman.sh image
-            podman save -o "${{ runner.temp }}/rr-julia-dev.tar" localhost/rr-julia-dev:latest
-          fi
-      - name: Build
-        env:
-          RR_SRC_DIR: ${{ github.workspace }}/robotraconteur
-          JOBS: "4"
-        run: robotraconteur_julia/scripts/podman.sh build
-      - name: Test (no network)
-        env:
-          RR_SRC_DIR: ${{ github.workspace }}/robotraconteur
-        run: robotraconteur_julia/scripts/podman.sh test
-
-  # The user build from the README on a plain runner: scripts/build_native.sh, then the
-  # Reynard example test against that library.
-  linux-user-build:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          path: robotraconteur_julia
+          grep -q "JULIA_VERSION=${{ env.JULIA_VERSION }}$" robotraconteur_julia/scripts/pins.sh \
+            || { echo "::error::scripts/pins.sh JULIA_VERSION differs from JULIA_VERSION"; exit 1; }
       - name: apt
         run: |
           sudo apt-get update
@@ -77,14 +54,125 @@ jobs:
           mkdir -p "$RUNNER_TEMP/julia"
           tar -xzf "$RUNNER_TEMP/julia.tar.gz" -C "$RUNNER_TEMP/julia" --strip-components=1
           echo "$RUNNER_TEMP/julia/bin" >> "$GITHUB_PATH"
+      - name: Build (core with its C++ test programs, then librrjl)
+        env:
+          RR_SRC: ${{ github.workspace }}/robotraconteur
+          BUILD_DIR: ${{ runner.temp }}/bn
+          CORE_CMAKE_ARGS: -DBUILD_TESTING=ON -DBUILD_GEN=ON
+          JOBS: "4"
+        run: robotraconteur_julia/scripts/build_native.sh "$HOME/rr-julia"
+      - name: Test
+        working-directory: robotraconteur_julia
+        run: |
+          export RRJL_LIB=$HOME/rr-julia/lib/librrjl.so
+          export RR_TEST_BIN=$(dirname "$(find "$RUNNER_TEMP/bn/core" -type f -name robotraconteur_test_server | head -1)")
+          echo "RR_TEST_BIN=$RR_TEST_BIN"
+          scripts/test.sh
+
+  # The user build from the README: build_native.sh clones its default core commit
+  linux-user-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: robotraconteur_julia
+      - name: apt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build git \
+            libboost-all-dev libssl-dev libdbus-1-dev libbluetooth-dev libusb-1.0-0-dev
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
+        with:
+          version: ${{ env.JULIA_VERSION }}
       - name: Build the native library
-        # No RR_SRC: the script clones its default core commit, as for a user
         env:
           JOBS: "4"
         run: robotraconteur_julia/scripts/build_native.sh "$HOME/rr-julia"
       - name: Run the Reynard example test
-        env:
-          RRJL_LIB: /home/runner/rr-julia/lib/librrjl.so
+        working-directory: robotraconteur_julia
         run: |
-          cd robotraconteur_julia
-          julia --project=. --startup-file=no test/examples/test_reynard.jl
+          RRJL_LIB=$HOME/rr-julia/lib/librrjl.so julia --project=. --startup-file=no test/examples/test_reynard.jl
+
+  # macOS (Apple silicon): Homebrew Boost and OpenSSL. No C++ test programs: unit, example and
+  # spike tests.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: robotraconteur_julia
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          repository: ${{ env.RR_REPO }}
+          ref: ${{ env.RR_REF }}
+          path: robotraconteur
+      - name: Homebrew
+        run: brew install boost openssl@3 ninja
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - name: Build
+        run: |
+          RR_SRC=$GITHUB_WORKSPACE/robotraconteur BUILD_DIR=$RUNNER_TEMP/bn JOBS=4 \
+            PREFIX_PATH="$(brew --prefix openssl@3);$(brew --prefix boost)" \
+            robotraconteur_julia/scripts/build_native.sh "$HOME/rr-julia"
+      - name: Test
+        working-directory: robotraconteur_julia
+        run: |
+          RRJL_LIB=$HOME/rr-julia/lib/librrjl.dylib \
+            scripts/test.sh test/unit/*.jl test/examples/*.jl test/spike/threading.jl test/spike/service.jl
+
+  # Windows: MSYS2 UCRT64 (GCC) with static Boost and a static GCC runtime, loaded by the
+  # official Julia. No C++ test programs: unit, example and spike tests.
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: robotraconteur_julia
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          repository: ${{ env.RR_REPO }}
+          ref: ${{ env.RR_REF }}
+          path: robotraconteur
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-boost
+      - name: Build
+        run: |
+          RR_SRC=$(cygpath -u "$GITHUB_WORKSPACE")/robotraconteur BUILD_DIR=$(cygpath -u "$RUNNER_TEMP")/bn JOBS=4 \
+            robotraconteur_julia/scripts/build_native.sh "$HOME/rr-julia"
+      - name: Check librrjl needs no MinGW runtime DLLs
+        run: |
+          dlls=$(cygpath -u "$RUNNER_TEMP")/dlls.txt
+          objdump -p "$HOME/rr-julia/lib/librrjl.dll" | awk '/DLL Name:/ { print $3 }' | tee "$dlls"
+          if grep -iE 'libstdc|libgcc|libwinpthread|boost' "$dlls"; then
+            echo "::error::librrjl.dll depends on a MinGW or Boost DLL"; exit 1
+          fi
+      - name: Test
+        working-directory: robotraconteur_julia
+        run: |
+          RRJL_LIB=$(cygpath -m "$HOME/rr-julia/lib/librrjl.dll") \
+            scripts/test.sh test/unit/*.jl test/examples/*.jl test/spike/threading.jl test/spike/service.jl

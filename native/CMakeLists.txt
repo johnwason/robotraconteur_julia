@@ -19,4 +19,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(rrjl PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,--no-undefined"
                         "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/rrjl.map")
     set_target_properties(rrjl PROPERTIES LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/rrjl.map")
+elseif(MINGW)
+    # Link libstdc++, libgcc and winpthread statically. Julia ships its own, older MinGW runtime
+    # DLLs of the same names, and Windows would bind ours to those already loaded.
+    target_link_options(rrjl PRIVATE "-static" "-Wl,--exclude-libs,ALL" "-Wl,--no-undefined")
 endif()
