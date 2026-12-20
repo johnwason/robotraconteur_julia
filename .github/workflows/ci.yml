@@ -15,7 +15,7 @@ concurrency:
 env:
   # Robot Raconteur core: RR_COMMIT of scripts/pins.sh
   RR_REPO: robotraconteur/robotraconteur
-  RR_REF: 1e909a3e967d628ff3ba3d8ca4a765d25d061f01
+  RR_REF: e1e423a4ccebfba22c4548763ca777ccdda6314e
   # Julia: JULIA_VERSION of scripts/pins.sh
   JULIA_VERSION: "1.13.5"
 

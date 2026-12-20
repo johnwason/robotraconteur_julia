@@ -223,6 +223,14 @@ Phase 2 is complete except that CI has never run. Open items, by value:
 
 ## Session log
 
+### 2026-12-20: core pin moved to the v1.4.0 release
+
+- Pin `e1e423a4ccebfba22c4548763ca777ccdda6314e` (release `v1.4.0`) in `scripts/pins.sh`, CI and `CLAUDE.md`.
+  1.4.0 adds the JSON codec fixes (#534, #546), service definition hardening (#548, #551) and the shutdown
+  and subscription race fixes (#541, #542, #553). No binding changes were needed.
+- Verified: `scripts/podman.sh core` cloned the pin into `.deps/robotraconteur`, then `podman.sh build` and
+  `podman.sh test`: 26 passed, 0 failed, with 1 and 4 threads.
+
 ### 2026-12-18 (session 1, continued): core pin moved to the fixed master
 
 - Pin `1e909a3e967d628ff3ba3d8ca4a765d25d061f01` (upstream master, `git ls-remote`, with PR #540) in

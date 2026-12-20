@@ -40,7 +40,7 @@ file, in `PROGRESS.md` and in the git history.
 
 | Dependency | Pin | Notes |
 |---|---|---|
-| Robot Raconteur core | master `1e909a3e967d628ff3ba3d8ca4a765d25d061f01` (2026-12-18, with PR #540) | A clone in `.deps/robotraconteur` (`scripts/podman.sh core`), mounted read-only. `podman.sh build` and `test` check its HEAD. The sibling `../robotraconteur` stays at `ef48663f` for the Ruby repo and is no longer used here. Moved from `ef48663f` on 2026-12-18 (`PROGRESS.md`). |
+| Robot Raconteur core | release `v1.4.0`, `e1e423a4ccebfba22c4548763ca777ccdda6314e` | A clone in `.deps/robotraconteur` (`scripts/podman.sh core`), mounted read-only. `podman.sh build` and `test` check its HEAD. The sibling `../robotraconteur` stays at `ef48663f` for the Ruby repo and is no longer used here. Moved from `ef48663f` on 2026-12-18 and from `1e909a3e` to v1.4.0 on 2026-12-20 (`PROGRESS.md`). |
 | Julia | 1.13.5, official linux x86_64 tarball, sha256 in `pins.sh` | Installed in the image at `/opt/julia` |
 | Base image | `ubuntu:24.04` | apt list as `robotraconteur_ruby/docker/Dockerfile.dev`, minus Ruby |
 
